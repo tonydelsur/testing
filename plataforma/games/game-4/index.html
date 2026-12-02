@@ -1,1 +1,3920 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+<title>Escape From Planet Arrow — Starlock Protocol</title>
+<style>
+  /* ============================================================
+     RESET ABSOLUTO DEL PORTAL
+     El juego se carga dentro de un <iframe> de tamaño dinámico en
+     un portal móvil: prohibidos el scroll, los bordes y los
+     flashes blancos al cargar.
+     (Nota de limpieza: selector universal correcto "* {" en línea 15)
+     ============================================================ */
+  * {
+    margin: 0;
+    padding: 0;
+    box-sizing: border-box;
+  }
 
+  html, body {
+    margin: 0;
+    padding: 0;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;                  /* Regla inquebrantable del portal */
+    background: #0b0914;              /* Espacio profundo desde el primer píxel */
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  /* El lienzo ocupa SIEMPRE el 100vw x 100vh del iframe */
+  #gameCanvas {
+    display: block;
+    width: 100vw;
+    height: 100vh;
+    background: #0b0914;
+    touch-action: none;                /* El input táctil pertenece al juego, no al navegador */
+  }
+
+  /* --- Banner A-Ads fijo inferior (SPRINT 4 · Monetización) -------
+     Contenedor 336x66 centrado abajo (z-index 9999), alineado con la
+     Zona Segura lógica y = 530 -> 640. El checkbox oculto + botón "×"
+     (24x24) permiten cerrarlo; window.refreshAd() lo restaura y
+     recarga el iframe con cache-buster t=<timestamp>.              */
+  #ad-container-bottom {
+    position: fixed;
+    bottom: 0;
+    left: 50%;
+    transform: translateX(-50%);
+    width: 336px;
+    height: 66px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(11, 9, 20, 0.90);
+    border: 1px solid rgba(0, 240, 255, 0.20);
+    border-bottom: none;
+    border-radius: 8px 8px 0 0;
+    z-index: 9999;
+  }
+
+  #aads-frame {
+    width: 320px;
+    height: 50px;
+    border: 0;
+    display: block;
+  }
+
+  /* Checkbox OCULTO del patrón de cierre (lo alterna el label "×") */
+  #ad-close-check {
+    display: none;
+  }
+
+  #ad-close-btn {
+    position: absolute;
+    top: -12px;
+    right: -12px;
+    width: 24px;
+    height: 24px;
+    line-height: 22px;
+    text-align: center;
+    font-family: "Courier New", monospace;
+    font-size: 16px;
+    font-weight: bold;
+    color: #ffffff;
+    background: #17122b;
+    border: 1px solid rgba(0, 240, 255, 0.40);
+    border-radius: 50%;
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+
+  #ad-close-btn:hover {
+    background: #ff007f;
+    border-color: #ff007f;
+  }
+</style>
+</head>
+<body>
+
+  <!-- ==========================================================
+       MONETIZACIÓN A-ADS (SPRINT 4 · BUILD FINAL DE PRODUCCIÓN)
+       Contenedor fijo inferior 336x66 (iframe 320x50) por ENCIMA
+       del canvas (z-index 9999), alineado a la Zona Segura lógica
+       y = 530 -> y = 640 (110 px inferiores). El checkbox oculto +
+       botón "×" (24x24) lo cierran; window.refreshAd() lo restaura
+       y recarga el src con cache-buster t=<timestamp>.
+       ========================================================== -->
+  <div id="ad-container-bottom">
+    <input type="checkbox" id="ad-close-check" aria-hidden="true">
+    <label for="ad-close-check" id="ad-close-btn" title="Cerrar anuncio">&times;</label>
+    <iframe id="aads-frame" src="//ad.a-ads.com/0000000?size=320x50" scrolling="no" title="Anuncio A-Ads"></iframe>
+  </div>
+
+  <!-- Música de fondo (SPRINT 4): music.mp3 en bucle, desbloqueada
+       por el primer gesto del jugador (política de autoplay). Las
+       variantes music2.mp3 / music4.mp3 quedan contempladas en
+       ASSETS para futuras variaciones. -->
+  <audio id="bgMusic" src="music.mp3" loop preload="auto"></audio>
+
+  <canvas id="gameCanvas"></canvas>
+
+  <script>
+  'use strict';
+
+  /* ============================================================
+    GAME FROM PLANET ARROW · SPRINT 6 (SECTORES + 4 MECÁNICAS + BFS)
+    ------------------------------------------------------------
+    Conserva intacto el núcleo de los Sprints 1-5:
+    - Espacio lógico 360x640, grillas 4x4/5x5/6x6, Zona Segura y>=530.
+    - Niveles 1 a 5 de LEVELS_CONFIG (campaña introductoria).
+    - Audio Ducking dinámico (duckMusic), compresor maestro de SFX,
+      contador ascendente movesUsed, derrota exclusiva por reloj
+      (levelTimer <= 0 -> 'TIEMPO AGOTADO') y Zona Flow SOBRECARGA x1.5.
+    Expande el juego a partir del Nivel 6 con:
+    1) PROGRESIÓN POR SECTORES CADA 5 NIVELES (getDifficultyCurve(n))
+       con curva diente de sierra (Sawtooth Pacing) y targetMinDepth.
+    2) 4 NUEVAS MECÁNICAS:
+       - SHIELDED ('H<ang>:2'): 2 HP, primer impacto con vía libre lo
+         convierte en STANDARD ('M<ang>'), suma movesUsed++, gira
+         ROTATORs y dispara shield_crack.
+       - LINKED_PAIR ('L<ang>:<pairId>'): pares vinculados que evalúan
+         y salen simultáneamente sumando 1 solo movimiento.
+       - WORMHOLE ('W1' / 'W2'): portales pasivos que teletransportan
+         rayos y entidades en tránsito manteniendo su dirección angle
+         (maxHops = 2) con SFX portal_warp.
+       - VOLATILE_BOMB ('B<ang>:<countdown>'): cuenta regresiva por
+         turno exitoso; al llegar a 0 explota (-5.000 ms al reloj,
+         shake 6 px / 250 ms y 16 partículas).
+    3) SOLVER BFS UNIFICADO (solveAdvancedBFS) + GENERACIÓN INVERSA
+       MULTI-MECÁNICA con log [INCREMENTAL_GEN].
+    ============================================================ */
+
+  /* ------------------------------------------------------------
+     SECCIÓN 1A · CONSTANTES GLOBALES — SPRINT 1 (INVARIANTES)
+     ------------------------------------------------------------ */
+
+  // --- Resolución lógica base (ratio 9:16) ---
+  const LOGICAL_WIDTH  = 360;
+  const LOGICAL_HEIGHT = 640;
+
+  // --- Franjas verticales del espacio lógico ---
+  const HUD_ZONE  = { y: 0,   height: 85  }; // Franja superior: HUD
+  const PLAY_ZONE = { y: 85,  height: 445 }; // Franja central jugable (530 - 85)
+  const SAFE_ZONE = { y: 530, height: 110 }; // "Espacio muerto" del banner (>15% inferior)
+
+  // --- Grilla lógica del puzzle (DINÁMICA desde Sprint 3) ---
+  let GRID_ROWS   = 5;
+  let GRID_COLS   = 5;
+  let CELL_SIZE   = 52;    // px lógicos por celda (62 en 4x4 / 52 en 5x5 / 44 en 6x6)
+  let CELL_GAP    = 6;     // separación entre celdas (6 / 6 / 5)
+  let CELL_STRIDE = CELL_SIZE + CELL_GAP;
+  let GRID_SIZE   = GRID_COLS * CELL_SIZE + (GRID_COLS - 1) * CELL_GAP;
+  const CELL_RADIUS = 8;
+  const CELL_FILL   = 'rgba(255, 255, 255, 0.06)';
+
+  // --- Entidad Jugador: nave "Star-Core" (dinámico: CELL_SIZE - 8) ---
+  let PLAYER_SIZE            = 44;
+  const NEON_BLUR            = 12;
+  const PLAYER_BOB_AMPLITUDE = 2.5;
+  const PLAYER_BOB_SPEED     = 0.0021;
+
+  // --- Campo de estrellas procedurales ---
+  const STAR_COUNT          = 80;
+  const STAR_PARALLAX_SPEED = 15;
+  const STAR_WRAP_MARGIN    = 4;
+
+  // --- Bucle principal ---
+  const MAX_DELTA_TIME = 100;
+
+  // --- Paleta "Deep Space Candy" ---
+  const COLORS = {
+    space:     '#0b0914',
+    nebula:    '#17122b',
+    candyPink: '#ff007f',
+    cyan:      '#00f0ff',
+    yellow:    '#ffde00',
+    white:     '#ffffff',
+    letterbox: '#050409'
+  };
+
+  // --- Assets locales ---
+  const ASSETS = {
+    music:     'music.mp3',
+    music2:    'music2.mp3',
+    music4:    'music4.mp3',
+    thumbnail: 'miniatura.jpg'
+  };
+
+  // --- Debug (DEBE mantenerse en false en producción) ---
+  const DEBUG_MODE = false;
+
+  /* ------------------------------------------------------------
+     SECCIÓN 1B · CONSTANTES GLOBALES — SPRINT 2 (BALANCEO)
+     ------------------------------------------------------------ */
+
+  let MODULE_SIZE   = 48;
+  const MODULE_RADIUS = 8;
+
+  // --- Arquetipo STANDARD ---
+  const STANDARD_COLORS = {
+    horizontal: '#ff007f', // Rosa Candy  (90 / 270)
+    vertical:   '#a855f7'  // Violeta Eléctrico (0 / 180)
+  };
+
+  // --- Arquetipo ROTATOR ---
+  const ROTATOR_COLOR = '#facc15'; // Ámbar Solar
+
+  // --- Arquetipo ASTEROID ---
+  const ASTEROID_FILL         = '#475569';
+  const ASTEROID_BORDER       = '#94a3b8';
+  const ASTEROID_BORDER_WIDTH = 2;
+
+  // --- Penalización por rebote ---
+  const BLOCK_PENALTY_MS = 1500;
+
+  // --- Cinemática ---
+  const MODULE_EJECT_SPEED = 1200;
+  const SHIP_EJECT_SPEED   = 1400;
+  const ROTATOR_TWEEN_MS   = 120;
+  const BOUNCE_OUT_MS      = 80;
+  const BOUNCE_BACK_MS     = 100;
+  const BOUNCE_MIN_NUDGE   = 10;
+  const SHIP_BOUNCE_NUDGE  = 8;
+  const EJECT_MARGIN       = 100;
+
+  // --- Nave: orden de evaluación de las 4 salidas ---
+  const SHIP_ESCAPE_SCAN_ORDER = [0, 90, 180, 270];
+
+  // --- Input híbrido ---
+  const TAP_MAX_DISPLACEMENT = 10;
+  const TAP_MAX_DURATION     = 250;
+  const LONG_PRESS_MS        = 400;
+
+  // --- Escáner de trayectorias ---
+  const SCANNER_CELL_COLOR = 'rgba(0, 240, 255, 0.25)';
+  const SCANNER_BEAM_COLOR = 'rgba(0, 240, 255, 0.10)';
+
+  // --- Vectores de raycast de debug ---
+  const RAY_CLEAR_COLOR   = '#22c55e';
+  const RAY_BLOCKED_COLOR = '#ef4444';
+
+  /* ------------------------------------------------------------
+     SECCIÓN 1C · CONSTANTES GLOBALES — SPRINT 3 (NIVELES, FLOW Y
+     JUICINESS)
+     ------------------------------------------------------------ */
+
+  const GRID_METRICS = {
+    4: { rows: 4, cols: 4, cellSize: 62, cellGap: 6 },
+    5: { rows: 5, cols: 5, cellSize: 52, cellGap: 6 },
+    6: { rows: 6, cols: 6, cellSize: 44, cellGap: 5 }
+  };
+
+  /* --- LEVELS_CONFIG: Niveles 1 a 5 (CONSERVADOS INTACTOS) ------- */
+  const LEVELS_CONFIG = [
+    { // --- Nivel 1 · 4x4 · Órbita Exterior ---
+      name: 'Órbita Exterior',
+      size: 4,
+      movesBase: 9,
+      timeLimitMs: 45000,
+      matrix: [
+        'M90  M90  .    M180',
+        'M0   S0   M270 M180',
+        'M90  M0   .    M180',
+        'M0   .    M270 .'
+      ]
+    },
+    { // --- Nivel 2 · 5x5 · Cinturón Cruzado ---
+      name: 'Cinturón Cruzado',
+      size: 5,
+      movesBase: 12,
+      timeLimitMs: 50000,
+      matrix: [
+        'M0   M0   M270 M0   M270',
+        'M0   M0   M270 M180 M0',
+        'A    M270 S0   M90  A',
+        'M90  .    .    .    .',
+        'M0   .    M0   .    M180'
+      ]
+    },
+    { // --- Nivel 3 · 5x5 · Núcleo Giratorio ---
+      name: 'Núcleo Giratorio',
+      size: 5,
+      movesBase: 14,
+      timeLimitMs: 55000,
+      matrix: [
+        'M0   M270 M270 M0   M270',
+        'M90  M90  R180 M0   M90',
+        'A    R270 S0   R90  A',
+        '.    M180 M0   M270 .',
+        'M0   .    M270 .    M90'
+      ]
+    },
+    { // --- Nivel 4 · 6x6 · Laberinto Gravitacional ---
+      name: 'Laberinto Gravitacional',
+      size: 6,
+      movesBase: 18,
+      timeLimitMs: 60000,
+      matrix: [
+        '.    M0   R90  M0   M180 M90',
+        'M180 .    A    M0   M180 M90',
+        'M270 A    S90  M90  R180 M180',
+        'M90  R270 A    .    M180 M180',
+        'M0   .    R0   M270 A    M180',
+        'M180 M180 M180 .    M180 M180'
+      ]
+    },
+    { // --- Nivel 5 · 6x6 · Singularidad Arrow ---
+      name: 'Singularidad Arrow',
+      size: 6,
+      movesBase: 20,
+      timeLimitMs: 60000,
+      matrix: [
+        '.    A    M90  M90  M90  M90',
+        'M0   A    R90  A    M180 M90',
+        'M90  A    R180 A    M0   M180',
+        'M180 R270 S0   R0   M90  M0',
+        'M270 M0   M0   M180 R180 M270',
+        'M0   M180 M180 R270 M180 M90'
+      ]
+    }
+  ];
+
+  // --- Curva de dificultad dinámica (Zona Flow / Modo Sobrecarga) ---
+  const FLOW_TIME_RATIO          = 0.5;
+  const FLOW_MULTIPLIER_BASE     = 1.0;
+  const FLOW_MULTIPLIER_OVERLOAD = 1.5;
+  const OVERLOAD_TIME_PENALTY_MS = 5000;
+  const OVERLOAD_TIME_FLOOR_MS   = 25000;
+  const LEVEL_BONUS_BASE         = 300;
+  const BONUS_PER_MOVE           = 150;
+  const LEVEL_CLEAR_PAUSE_MS     = 1800;
+  const START_LEVEL              = 1;
+
+  // --- Juiciness: expulsión exitosa de módulo ---
+  const EJECT_PARTICLE_COUNT     = 8;
+  const EJECT_PARTICLE_SIZE      = 4;
+  const EJECT_PARTICLE_LIFE_MS   = 350;
+  const EJECT_PARTICLE_MIN_SPEED = 60;
+  const EJECT_PARTICLE_MAX_SPEED = 150;
+  const CELL_PULSE_MS            = 90;
+  const CELL_PULSE_SCALE_DELTA   = 0.12;
+
+  // --- Juiciness: colisión bloqueada / rebote ---
+  const SHAKE_MAGNITUDE_PX = 4;
+  const SHAKE_DURATION_MS  = 120;
+  const SHAKE_CYCLES       = 3;
+  const BLOCK_FLASH_MS     = 200;
+  const BLOCK_FLASH_COLOR  = '#ef4444';
+  const IMPACT_LINE_MS     = 300;
+
+  // --- Juiciness: escape de la nave ---
+  const SHIP_PARTICLE_COUNT   = 20;
+  const SHIP_PARTICLE_LIFE_MS = 650;
+  const SHOCKWAVE_RADIUS_MIN  = 10;
+  const SHOCKWAVE_RADIUS_MAX  = 250;
+  const SHOCKWAVE_DURATION_MS = 450;
+
+  /* ------------------------------------------------------------
+     SECCIÓN 1D · CONSTANTES GLOBALES — SPRINT 4 (MÁQUINA DE ESTADOS,
+     HUD TÁCTIL, AUDIO HÍBRIDO Y MONETIZACIÓN)
+     ------------------------------------------------------------ */
+
+  const SCANNER_BUTTON_MS          = 10000;
+  const SCANNER_BUTTON_DEBOUNCE_MS = 300;
+
+  const UI_BUTTONS = {
+    start:      { action: 'START',       x: 70,  y: 387, w: 220, h: 56 },
+    retry:      { action: 'RETRY',       x: 70,  y: 384, w: 220, h: 52 },
+    playAgain:  { action: 'PLAY_AGAIN',  x: 70,  y: 384, w: 220, h: 52 },
+    hudRestart: { action: 'HUD_RESTART', x: 312, y: 8,   w: 40,  h: 40 },
+    hudMute:    { action: 'HUD_MUTE',    x: 268, y: 10,  w: 36,  h: 36 },
+    hudScanner: { action: 'HUD_SCANNER', x: 142, y: 55,  w: 76,  h: 24 }
+  };
+
+  const OVERLAY_DARK_COLOR    = 'rgba(11, 9, 20, 0.75)';
+  const START_PULSE_AMPLITUDE = 0.035;
+  const START_PULSE_SPEED     = 0.005;
+  const ORBIT_ARROW_RADIUS    = 78;
+  const ORBIT_ARROW_SPEED     = 0.0006;
+
+  const CONFETTI_INTERVAL_MS = 130;
+  const CONFETTI_PER_SPAWN   = 3;
+  const CONFETTI_MAX_ALIVE   = 120;
+
+  const MUSIC_VOLUME      = 0.28;
+  const SFX_MASTER_VOLUME = 0.85;
+
+  /* ------------------------------------------------------------
+     SECCIÓN 1E · CONSTANTES GLOBALES — SPRINT 5 Y SPRINT 6
+     (MEZCLA PRO, SECTORES CADA 5 NIVELES Y 4 MECÁNICAS NUEVAS)
+     ------------------------------------------------------------ */
+
+  // --- Audio ducking dinámico ---
+  const DUCK_TARGET_VOLUME = 0.07;
+  const DUCK_RELEASE_MS    = 250;
+  const SFX_DUCK_MS = {
+    tap_slide:    140,
+    rotate_click: 140,
+    blocked_thud: 220,
+    ship_escape:  800,
+    level_fail:   500,
+    shield_crack: 140, // Sprint 6: impacto en escudo
+    portal_warp:  180  // Sprint 6: teletransporte por agujero de gusano
+  };
+
+  // --- Compresor maestro de SFX ---
+  const COMPRESSOR_THRESHOLD_DB = -18;
+  const COMPRESSOR_KNEE_DB      = 12;
+  const COMPRESSOR_RATIO        = 6;
+  const COMPRESSOR_ATTACK_S     = 0.003;
+  const COMPRESSOR_RELEASE_S    = 0.15;
+
+  // --- Órbitas Infinitas & Sectores (Sprint 6) ---
+  const PROC_FIRST_LEVEL        = 6;
+  const PROC_BFS_MAX_STATES     = 12000; // Sprint 6: presupuesto unificado solveAdvancedBFS
+  const PROC_GEN_ATTEMPTS       = 50;    // Sprint 6: hasta 50 intentos buscando targetMinDepth
+  const PROC_MIN_FREE_SHIP_DIRS = 2;
+  const PROC_CHAIN_GUARD_ROUNDS = 2;
+  const PROC_FILL_MIN           = 0.55;
+  const PROC_FILL_SPAN          = 0.15;
+  const PROC_TIME_BASE_MS       = 60000;
+  const PROC_TIME_STEP_MS       = 1000;
+  const PROC_TIME_STEP_EVERY    = 3;
+  const PROC_TIME_FROM_LEVEL    = 10;
+  const PROC_TIME_FLOOR_MS      = 40000;
+
+  // --- Estética & Parámetros de las 4 Nuevas Mecánicas (Sprint 6) ---
+  const SHIELD_CRACK_PARTICLES  = 8;
+  const LINKED_PAIR_COLORS      = {
+    1: '#10b981', // Verde Esmeralda Neón
+    2: '#f97316', // Naranja Neón
+    3: '#38bdf8'  // Azul Cielo Neón (para combinaciones en Sector 5)
+  };
+  const WORMHOLE_MAX_HOPS       = 2;
+  const WORMHOLE_CYAN           = '#00f0ff';
+  const WORMHOLE_MAGENTA        = '#ff007f';
+  const BOMB_COLOR              = '#ef4444'; // Rojo Carmesí Neón
+  const BOMB_EXPLODE_PENALTY_MS = 5000;
+  const BOMB_SHAKE_PX           = 6;
+  const BOMB_SHAKE_MS           = 250;
+  const BOMB_PARTICLE_COUNT     = 16;
+
+  console.assert(
+    PROC_FIRST_LEVEL === LEVELS_CONFIG.length + 1,
+    '[SPRINT 6] PROC_FIRST_LEVEL debe ser LEVELS_CONFIG.length + 1'
+  );
+
+  /* ------------------------------------------------------------
+     SECCIÓN 2 · ESTADO GLOBAL EN TIEMPO DE EJECUCIÓN
+     ------------------------------------------------------------ */
+  const canvas = document.getElementById('gameCanvas');
+  const ctx = canvas.getContext('2d');
+  const bgMusic = document.getElementById('bgMusic');
+
+  let gameState = 'START_SCREEN';
+
+  function setState(nextState) {
+    if (gameState === nextState) return;
+    const prevState = gameState;
+    gameState = nextState;
+    console.log('[STATE_CHANGE]', { from: prevState, to: nextState, timestamp: Date.now() });
+  }
+
+  const view = {
+    dpr: 1,
+    cssWidth: 0,
+    cssHeight: 0,
+    scaleFactor: 1,
+    offsetX: 0,
+    offsetY: 0
+  };
+
+  let grid = [];
+  let gridOriginX = 0;
+  let gridOriginY = 0;
+  let gridBottomY = 0;
+
+  let stars = [];
+  let elapsedTime = 0;
+  let lastFrameTime = 0;
+  let nebulaGradient = null;
+
+  // Estado de partida
+  let movesUsed         = 0;
+  let parMoves          = 0;
+  let levelTimer        = 0;
+  let shipEscaped       = false;
+  let animatingEntities = [];
+
+  const cursor = { row: 2, col: 2 };
+
+  // Estado de progresión
+  let currentLevel       = START_LEVEL;
+  let totalScore         = 0;
+  let overloadMode       = false;
+  let flowMultiplier     = FLOW_MULTIPLIER_BASE;
+  let bonusPoints        = 0;
+  let timeElapsedInLevel = 0;
+  let failReason         = null;
+  let stateTimer         = 0;
+  let shipEntity         = null;
+
+  // Juiciness
+  const particles      = [];
+  const cellPulses     = new Map();
+  const blockerFlashes = [];
+  const impactLines    = [];
+  let screenShake      = null;
+  let fpsEMA           = 60;
+
+  // Audio & UI
+  let audioCtx           = null;
+  let sfxMasterGain      = null;
+  let audioMuted         = false;
+  let scannerButtonUntil = 0;
+  let lastScannerPress   = -1e9;
+  let victoryConfettiAcc = 0;
+
+  // Mezcla de audio
+  let sfxCompressor       = null;
+  let duckRemainingMs     = 0;
+  let duckRecoveryMs      = DUCK_RELEASE_MS;
+  let duckRecoveryFromVol = MUSIC_VOLUME;
+
+  // Progresión infinita
+  let activeLevelConfig = null;
+  const proceduralLevelCache = {};
+
+  // Input unificado
+  const inputState = {
+    deviceType: 'keyboard',
+    keys: { up: false, down: false, left: false, right: false, action: false, scanner: false },
+    pointer: {
+      down: false,
+      id: null,
+      startWallTime: 0,
+      startX: 0, startY: 0,
+      currentX: 0, currentY: 0,
+      startCell: null,
+      pressOnEmpty: false,
+      pressedUiButton: null
+    },
+    hoverCell: null,
+    scannerActive: false,
+    commandQueue: []
+  };
+
+  /* ------------------------------------------------------------
+     SECCIÓN 3 · PIPELINE DE RENDER: CANVAS RESPONSIVO
+     ------------------------------------------------------------ */
+  function resizeCanvas() {
+    view.dpr = window.devicePixelRatio || 1;
+    view.cssWidth = window.innerWidth;
+    view.cssHeight = window.innerHeight;
+
+    canvas.width  = Math.round(view.cssWidth * view.dpr);
+    canvas.height = Math.round(view.cssHeight * view.dpr);
+    canvas.style.width  = view.cssWidth + 'px';
+    canvas.style.height = view.cssHeight + 'px';
+
+    view.scaleFactor = Math.min(
+      view.cssWidth  / LOGICAL_WIDTH,
+      view.cssHeight / LOGICAL_HEIGHT
+    );
+
+    view.offsetX = (view.cssWidth  - LOGICAL_WIDTH  * view.scaleFactor) / 2;
+    view.offsetY = (view.cssHeight - LOGICAL_HEIGHT * view.scaleFactor) / 2;
+
+    console.log('[SPRINT 1] Canvas inicializado:', {
+      logicalWidth:  LOGICAL_WIDTH,
+      logicalHeight: LOGICAL_HEIGHT,
+      dpr: window.devicePixelRatio,
+      scaleFactor:   view.scaleFactor
+    });
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 4 · CAMPO DE ESTRELLAS PROCEDURAL
+     ------------------------------------------------------------ */
+  function initStarField() {
+    stars = [];
+    for (let i = 0; i < STAR_COUNT; i++) {
+      const roll = Math.random();
+      const tint = roll < 0.08  ? '255, 0, 127'
+                 : roll < 0.18  ? '0, 240, 255'
+                 :                '255, 255, 255';
+      stars.push({
+        x: Math.random() * LOGICAL_WIDTH,
+        y: Math.random() * LOGICAL_HEIGHT,
+        radius: 0.4 + Math.random() * 1.4,
+        baseOpacity: 0.15 + Math.random() * 0.85,
+        tint: tint,
+        twinklePhase: Math.random() * Math.PI * 2,
+        twinkleSpeed: 0.001 + Math.random() * 0.002
+      });
+    }
+  }
+
+  function updateStarField(deltaTimeMs) {
+    const dtSeconds = deltaTimeMs / 1000;
+    for (let i = 0; i < stars.length; i++) {
+      const star = stars[i];
+      star.y += STAR_PARALLAX_SPEED * dtSeconds;
+      if (star.y > LOGICAL_HEIGHT + STAR_WRAP_MARGIN) {
+        star.y -= LOGICAL_HEIGHT + STAR_WRAP_MARGIN * 2;
+        star.x = Math.random() * LOGICAL_WIDTH;
+      }
+    }
+  }
+
+  function drawStarField() {
+    for (let i = 0; i < stars.length; i++) {
+      const star = stars[i];
+      const twinkle = 0.75 + 0.25 * Math.sin(elapsedTime * star.twinkleSpeed + star.twinklePhase);
+      const alpha = Math.min(1, Math.max(0, star.baseOpacity * twinkle));
+      ctx.fillStyle = `rgba(${star.tint}, ${alpha.toFixed(3)})`;
+      ctx.beginPath();
+      ctx.arc(star.x, star.y, star.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 5 · MATRIZ LÓGICA, GEOMETRÍA DINÁMICA Y CARGA DE
+     NIVELES (LEVELS_CONFIG + TOKENS SPRINT 6)
+     ------------------------------------------------------------ */
+
+  function applyGridMetrics(size) {
+    const m = GRID_METRICS[size];
+    GRID_ROWS   = m.rows;
+    GRID_COLS   = m.cols;
+    CELL_SIZE   = m.cellSize;
+    CELL_GAP    = m.cellGap;
+    CELL_STRIDE = CELL_SIZE + CELL_GAP;
+    GRID_SIZE   = GRID_COLS * CELL_SIZE + (GRID_COLS - 1) * CELL_GAP;
+    MODULE_SIZE = CELL_SIZE - 4;
+    PLAYER_SIZE = CELL_SIZE - 8;
+  }
+
+  function computeGridLayout() {
+    gridOriginX = (LOGICAL_WIDTH - GRID_SIZE) / 2;
+    gridOriginY = PLAY_ZONE.y + (PLAY_ZONE.height - GRID_SIZE) / 2;
+    gridBottomY = gridOriginY + GRID_SIZE;
+
+    console.log('[SPRINT 1] Coordenadas de Grilla:', { gridOriginX, gridOriginY, gridBottomY });
+
+    console.assert(
+      gridBottomY <= SAFE_ZONE.y,
+      `[SPRINT 1] INVASIÓN DE ZONA SEGURA: gridBottomY (${gridBottomY}) > ${SAFE_ZONE.y}`
+    );
+  }
+
+  function getCellRect(row, col) {
+    return {
+      x: gridOriginX + col * CELL_STRIDE,
+      y: gridOriginY + row * CELL_STRIDE,
+      width: CELL_SIZE,
+      height: CELL_SIZE
+    };
+  }
+
+  function getCellCenter(row, col) {
+    const rect = getCellRect(row, col);
+    return { x: rect.x + CELL_SIZE / 2, y: rect.y + CELL_SIZE / 2 };
+  }
+
+  /* Fábrica de entidades por arquetipo (Sprints 1-6):
+     - Sprints 1-5: 'SHIP', 'STANDARD', 'ROTATOR', 'ASTEROID'
+     - Sprint 6: 'SHIELDED' (hp:2), 'LINKED_PAIR' (pairId),
+                 'WORMHOLE' (portalId: 'W1'|'W2'),
+                 'VOLATILE_BOMB' (countdown)                         */
+  function createEntity(type, row, col, angle = 0, extra = {}) {
+    const center = getCellCenter(row, col);
+    return {
+      type: type,
+      row: row,
+      col: col,
+      angle: angle,
+      visualAngle: angle,
+      visualX: center.x,
+      visualY: center.y,
+      scale: 1,
+      rotationTween: null,
+      bounce: null,
+      seed: ((((row + 1) * 73856093) ^ ((col + 1) * 19349663)) >>> 0),
+      // Propiedades Sprint 6
+      hp: extra.hp !== undefined ? extra.hp : 1,
+      pairId: extra.pairId !== undefined ? extra.pairId : null,
+      portalId: extra.portalId !== undefined ? extra.portalId : null,
+      countdown: extra.countdown !== undefined ? extra.countdown : null
+    };
+  }
+
+  /* Parser unificado de tokens para niveles de campaña y procedurales:
+     - '.'               -> vacío
+     - 'S<ang>'          -> SHIP
+     - 'M<ang>'          -> STANDARD
+     - 'R<ang>'          -> ROTATOR
+     - 'A'               -> ASTEROID
+     - 'H<ang>:<hp>'     -> SHIELDED (ej. 'H90:2')
+     - 'L<ang>:<pairId>' -> LINKED_PAIR (ej. 'L0:1')
+     - 'W1' | 'W2'       -> WORMHOLE
+     - 'B<ang>:<cd>'     -> VOLATILE_BOMB (ej. 'B180:4')              */
+  function parseBoardToken(token) {
+    if (token === '.') return null;
+    const kind = token[0];
+    if (kind === 'A') return { type: 'ASTEROID', angle: 0, extra: {} };
+    if (token === 'W1' || token === 'W2') {
+      return { type: 'WORMHOLE', angle: 0, extra: { portalId: token } };
+    }
+    const colonIdx = token.indexOf(':');
+    const angleStr = colonIdx === -1 ? token.slice(1) : token.slice(1, colonIdx);
+    const paramStr = colonIdx === -1 ? '' : token.slice(colonIdx + 1);
+    const parsedAngle = parseInt(angleStr, 10);
+    const angle = Number.isFinite(parsedAngle) ? parsedAngle : 0;
+
+    if (kind === 'S') return { type: 'SHIP', angle: angle, extra: {} };
+    if (kind === 'M') return { type: 'STANDARD', angle: angle, extra: {} };
+    if (kind === 'R') return { type: 'ROTATOR', angle: angle, extra: {} };
+    if (kind === 'H') {
+      const hp = parseInt(paramStr, 10);
+      return { type: 'SHIELDED', angle: angle, extra: { hp: Number.isFinite(hp) ? hp : 2 } };
+    }
+    if (kind === 'L') {
+      const pairId = parseInt(paramStr, 10);
+      return { type: 'LINKED_PAIR', angle: angle, extra: { pairId: Number.isFinite(pairId) ? pairId : 1 } };
+    }
+    if (kind === 'B') {
+      const countdown = parseInt(paramStr, 10);
+      return { type: 'VOLATILE_BOMB', angle: angle, extra: { countdown: Number.isFinite(countdown) ? countdown : 4 } };
+    }
+    return null;
+  }
+
+  function buildGridFromMatrix(matrix) {
+    grid = [];
+    for (let row = 0; row < GRID_ROWS; row++) {
+      grid.push(new Array(GRID_COLS).fill(null));
+    }
+    shipEntity = null;
+
+    console.assert(matrix.length === GRID_ROWS, '[SPRINT 6] Filas de matriz != GRID_ROWS');
+
+    for (let row = 0; row < matrix.length; row++) {
+      const tokens = matrix[row].trim().split(/\s+/);
+      console.assert(tokens.length === GRID_COLS, '[SPRINT 6] Columnas de matriz != GRID_COLS', row);
+      for (let col = 0; col < tokens.length; col++) {
+        const parsed = parseBoardToken(tokens[col]);
+        if (parsed === null) continue;
+        const entity = createEntity(parsed.type, row, col, parsed.angle, parsed.extra);
+        grid[row][col] = entity;
+        if (parsed.type === 'SHIP') shipEntity = entity;
+      }
+    }
+
+    console.assert(shipEntity !== null, '[SPRINT 6] La matriz no contiene nave (S)');
+  }
+
+  function loadLevel(n) {
+    currentLevel = n;
+    const cfg = getLevelConfig(n);
+    activeLevelConfig = cfg;
+
+    applyGridMetrics(cfg.size);
+    computeGridLayout();
+    buildGridFromMatrix(cfg.matrix);
+
+    movesUsed  = 0;
+    parMoves   = cfg.movesBase;
+    levelTimer = Math.max(OVERLOAD_TIME_FLOOR_MS,
+                          cfg.timeLimitMs - (overloadMode ? OVERLOAD_TIME_PENALTY_MS : 0));
+    timeElapsedInLevel = 0;
+
+    shipEscaped = false;
+    bonusPoints = 0;
+    failReason  = null;
+    setState('PLAYING');
+    animatingEntities.length = 0;
+    inputState.commandQueue.length = 0;
+    inputState.hoverCell = null;
+
+    particles.length = 0;
+    cellPulses.clear();
+    blockerFlashes.length = 0;
+    impactLines.length = 0;
+    screenShake = null;
+
+    if (shipEntity !== null) {
+      cursor.row = shipEntity.row;
+      cursor.col = shipEntity.col;
+    }
+
+    console.log('[LEVEL_FLOW]', {
+      level: currentLevel,
+      gridSize: `${GRID_ROWS}x${GRID_COLS}`,
+      parMoves: parMoves,
+      timeLimitMs: levelTimer,
+      overloadActive: overloadMode,
+      flowMultiplier
+    });
+  }
+
+  function restartLevel() {
+    console.log('[SPRINT 4] Nivel ' + currentLevel + ' reiniciado (tecla R / botón HUD ↻)');
+    loadLevel(currentLevel);
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 5B · CURVA DE DIFICULTAD POR SECTORES Y GENERADOR
+     PROCEDURAL MULTI-MECÁNICA + SOLVER BFS UNIFICADO (SPRINT 6)
+     ------------------------------------------------------------ */
+
+  /* Curva de Dificultad Incremental por Sectores de 5 niveles (n >= 6)
+     con ritmo "diente de sierra" (Sawtooth Pacing).                    */
+  function getDifficultyCurve(n) {
+    const offset = Math.max(0, n - PROC_FIRST_LEVEL);
+    const sectorIndex = Math.floor(offset / 5); // 0..3 -> Sectores 1..4; >=4 -> Sector 5
+    const stepInSector = offset % 5;
+
+    let sectorId;
+    let sectorName;
+    let mechanic;
+    let size;
+    let baseDepth;
+
+    if (sectorIndex === 0) {
+      sectorId   = 1;
+      sectorName = 'CINTURÓN BLINDADO';
+      mechanic   = 'SHIELDED';
+      size       = 5;
+      baseDepth  = 5;
+    } else if (sectorIndex === 1) {
+      sectorId   = 2;
+      sectorName = 'NEXO BINARIO';
+      mechanic   = 'LINKED_PAIR';
+      size       = 6;
+      baseDepth  = 6;
+    } else if (sectorIndex === 2) {
+      sectorId   = 3;
+      sectorName = 'PLIEGUE ESPACIAL';
+      mechanic   = 'WORMHOLE';
+      size       = 6;
+      baseDepth  = 7;
+    } else if (sectorIndex === 3) {
+      sectorId   = 4;
+      sectorName = 'NÚCLEO INESTABLE';
+      mechanic   = 'VOLATILE_BOMB';
+      size       = 6;
+      baseDepth  = 8;
+    } else {
+      sectorId   = 5;
+      sectorName = 'FRONTERA CUÁNTICA';
+      mechanic   = 'ALL_MIXED';
+      size       = 6;
+      baseDepth  = 9;
+    }
+
+    const targetMinDepth = baseDepth + stepInSector + Math.floor(offset / 10);
+    const specialCount   = 1 + Math.floor(stepInSector / 2);
+
+    return {
+      sectorId:       sectorId,
+      stepInSector:   stepInSector,
+      sectorName:     sectorName,
+      mechanic:       mechanic,
+      size:           size,
+      baseDepth:      baseDepth,
+      targetMinDepth: targetMinDepth,
+      specialCount:   specialCount,
+      hudLabel:       'SEC ' + sectorId + '.' + (stepInSector + 1) + ' · ' + sectorName
+    };
+  }
+
+  function proceduralParams(n) {
+    const curve = getDifficultyCurve(n);
+    return {
+      curve:         curve,
+      size:          curve.size,
+      asteroidCount: Math.min(7, 2 + Math.floor((n - 5) / 2)),
+      rotatorCount:  Math.min(8, 2 + Math.floor((n - 4) / 2)),
+      movesMargin:   Math.max(2, 5 - Math.floor((n - 5) / 4)),
+      timeLimitMs:   proceduralTimeLimitMs(n)
+    };
+  }
+
+  function proceduralTimeLimitMs(n) {
+    if (n < PROC_TIME_FROM_LEVEL) return PROC_TIME_BASE_MS;
+    const steps = Math.floor((n - PROC_TIME_FROM_LEVEL) / PROC_TIME_STEP_EVERY) + 1;
+    return Math.max(PROC_TIME_FLOOR_MS, PROC_TIME_BASE_MS - steps * PROC_TIME_STEP_MS);
+  }
+
+  function standardCountFor(params) {
+    const freeCells = params.size * params.size - 1 - params.asteroidCount - params.rotatorCount;
+    const fillRatio = PROC_FILL_MIN + Math.random() * PROC_FILL_SPAN;
+    return Math.max(0, Math.round(freeCells * fillRatio));
+  }
+
+  function shuffleArray(arr) {
+    for (let i = arr.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      const tmp = arr[i];
+      arr[i] = arr[j];
+      arr[j] = tmp;
+    }
+    return arr;
+  }
+
+  function procInBounds(size, r, c) {
+    return r >= 0 && r < size && c >= 0 && c < size;
+  }
+
+  /* Simulador unificado de rayos con soporte de portales (W1 <-> W2)
+     sobre una grilla plana `cells` de `rows x cols`.
+     Comparte exactamente la misma física que `raycast()` en tiempo real. */
+  function simulateRayWithPortals(cells, rows, cols, startRow, startCol, angle) {
+    const dir = dirVector(angle);
+    const pathCells = [];
+    const portalTransitions = [];
+    let obstacleAt = null;
+    let firstToken = null;
+
+    // Localizar portales W1 y W2 en la matriz plana
+    let w1Pos = null;
+    let w2Pos = null;
+    for (let idx = 0; idx < cells.length; idx++) {
+      if (cells[idx] === 'W1') w1Pos = [Math.floor(idx / cols), idx % cols];
+      else if (cells[idx] === 'W2') w2Pos = [Math.floor(idx / cols), idx % cols];
+    }
+
+    let r = startRow + dir.y;
+    let c = startCol + dir.x;
+    let hops = 0;
+
+    while (r >= 0 && r < rows && c >= 0 && c < cols) {
+      const token = cells[r * cols + c];
+      if (token === 'W1' || token === 'W2') {
+        pathCells.push([r, c]);
+        const exitPortal = (token === 'W1') ? w2Pos : w1Pos;
+        if (exitPortal !== null && hops < WORMHOLE_MAX_HOPS) {
+          hops++;
+          portalTransitions.push({
+            entry: [r, c],
+            exit: [exitPortal[0], exitPortal[1]]
+          });
+          pathCells.push([exitPortal[0], exitPortal[1]]);
+          r = exitPortal[0] + dir.y;
+          c = exitPortal[1] + dir.x;
+          continue;
+        }
+        // Portal sin pareja o límite de saltos alcanzado: se comporta como bloqueo pasivo
+        obstacleAt = [r, c];
+        firstToken = token;
+        break;
+      }
+
+      pathCells.push([r, c]);
+      if (token !== '.') {
+        obstacleAt = [r, c];
+        firstToken = token;
+        break;
+      }
+      r += dir.y;
+      c += dir.x;
+    }
+
+    return {
+      pathCells: pathCells,
+      isClear: obstacleAt === null,
+      obstacleAt: obstacleAt,
+      firstToken: firstToken,
+      portalTransitions: portalTransitions
+    };
+  }
+
+  function procRayScan(cells, size, row, col, angle) {
+    const res = simulateRayWithPortals(cells, size, size, row, col, angle);
+    return { isClear: res.isClear, firstToken: res.firstToken };
+  }
+
+  function procRayHasAsteroid(cells, size, row, col, angle) {
+    const dir = dirVector(angle);
+    let r = row + dir.y;
+    let c = col + dir.x;
+    while (r >= 0 && r < size && c >= 0 && c < size) {
+      if (cells[r * size + c] === 'A') return true;
+      r += dir.y;
+      c += dir.x;
+    }
+    return false;
+  }
+
+  /* Construcción Inversa Exacta (Reverse-Play Peeling) base */
+  function buildProceduralBoard(params) {
+    const size = params.size;
+    const cells = new Array(size * size).fill('.');
+
+    let shipR = 2;
+    let shipC = 2;
+    if (size === 6) {
+      const centers = [[2, 2], [2, 3], [3, 2], [3, 3]];
+      const pick = centers[Math.floor(Math.random() * centers.length)];
+      shipR = pick[0];
+      shipC = pick[1];
+    }
+    const escapeDir = [0, 90, 180, 270][Math.floor(Math.random() * 4)];
+    const escVec = dirVector(escapeDir);
+    const escapeLane = [];
+    let r = shipR + escVec.y;
+    let c = shipC + escVec.x;
+    while (procInBounds(size, r, c)) {
+      escapeLane.push({ r: r, c: c });
+      r += escVec.y;
+      c += escVec.x;
+    }
+    cells[shipR * size + shipC] = 'S' + escapeDir;
+
+    const countAsteroidFreeShipDirs = function () {
+      let free = 0;
+      for (let d = 0; d < SHIP_ESCAPE_SCAN_ORDER.length; d++) {
+        if (!procRayHasAsteroid(cells, size, shipR, shipC, SHIP_ESCAPE_SCAN_ORDER[d])) free++;
+      }
+      return free;
+    };
+
+    const outside = [];
+    for (let rr = 0; rr < size; rr++) {
+      for (let cc = 0; cc < size; cc++) {
+        if (rr === shipR && cc === shipC) continue;
+        const inLane = escapeLane.some(function (k) { return k.r === rr && k.c === cc; });
+        if (inLane) continue;
+        outside.push({ r: rr, c: cc });
+      }
+    }
+    shuffleArray(outside);
+    let asteroidsPlaced = 0;
+    for (let i = 0; i < outside.length && asteroidsPlaced < params.asteroidCount; i++) {
+      const cell = outside[i];
+      cells[cell.r * size + cell.c] = 'A';
+      if (countAsteroidFreeShipDirs() < PROC_MIN_FREE_SHIP_DIRS) {
+        cells[cell.r * size + cell.c] = '.';
+        continue;
+      }
+      asteroidsPlaced++;
+    }
+
+    const placedBlocks = [];
+    let kindPool = [];
+    let stdBudget = standardCountFor(params);
+
+    const clearDirsNow = function (row, col) {
+      const clear = [];
+      const dirs = shuffleArray([0, 90, 180, 270]);
+      for (let i = 0; i < dirs.length; i++) {
+        if (procRayScan(cells, size, row, col, dirs[i]).isClear) clear.push(dirs[i]);
+      }
+      return clear;
+    };
+
+    const insertModule = function (row, col, preferredDirs, strict, structural) {
+      if (cells[row * size + col] !== '.') return false;
+      let kind = null;
+      if (structural) {
+        if (stdBudget <= 0) return false;
+        kind = 'M';
+      } else {
+        if (kindPool.length === 0) return false;
+        kind = kindPool[kindPool.length - 1];
+      }
+      const clear = clearDirsNow(row, col);
+      if (clear.length === 0) return false;
+      let chosen = -1;
+      for (let i = 0; i < preferredDirs.length; i++) {
+        if (clear.indexOf(preferredDirs[i]) !== -1) { chosen = preferredDirs[i]; break; }
+      }
+      if (chosen === -1) {
+        if (strict) return false;
+        chosen = clear[0];
+      }
+      if (structural) stdBudget--;
+      else kindPool.pop();
+      cells[row * size + col] = kind + chosen;
+      placedBlocks.push({ r: row, c: col, kind: kind, clearDir: chosen });
+      return true;
+    };
+
+    const perpendicular = [(escapeDir + 90) % 360, (escapeDir + 270) % 360];
+    const laneShuffled = shuffleArray(escapeLane.slice());
+    const edgeCell = escapeLane[escapeLane.length - 1];
+    let plugPlaced = false;
+    for (let i = 0; i < laneShuffled.length && !plugPlaced; i++) {
+      plugPlaced = insertModule(laneShuffled[i].r, laneShuffled[i].c, perpendicular, true, true);
+    }
+    if (!plugPlaced) {
+      const innerLane = laneShuffled.filter(function (k) {
+        return !(k.r === edgeCell.r && k.c === edgeCell.c);
+      });
+      for (let i = 0; i < innerLane.length && !plugPlaced; i++) {
+        plugPlaced = insertModule(innerLane[i].r, innerLane[i].c, [], false, true);
+      }
+    }
+    if (!plugPlaced) {
+      insertModule(escapeLane[0].r, escapeLane[0].c, [escapeDir], false, true);
+      plugPlaced = insertModule(edgeCell.r, edgeCell.c, [escapeDir], false, true);
+    }
+    if (!plugPlaced) return null;
+
+    for (let d = 0; d < SHIP_ESCAPE_SCAN_ORDER.length; d++) {
+      const dir = SHIP_ESCAPE_SCAN_ORDER[d];
+      if (dir === escapeDir) continue;
+      if (procRayHasAsteroid(cells, size, shipR, shipC, dir)) continue;
+      const vec = dirVector(dir);
+      insertModule(shipR + vec.y, shipC + vec.x, [dir], true, true);
+    }
+
+    const chainHeads = placedBlocks.slice();
+    for (let round = 0; round < PROC_CHAIN_GUARD_ROUNDS; round++) {
+      for (let i = 0; i < chainHeads.length; i++) {
+        const head = chainHeads[i];
+        const vec = dirVector(head.clearDir);
+        const gr = head.r + vec.y;
+        const gc = head.c + vec.x;
+        if (!procInBounds(size, gr, gc)) continue;
+        if (cells[gr * size + gc] !== '.') continue;
+        const lineContinues = procInBounds(size, gr + vec.y, gc + vec.x);
+        const cornerTurns = shuffleArray([(head.clearDir + 90) % 360, (head.clearDir + 270) % 360]);
+        const guardDirs = lineContinues ? [head.clearDir].concat(cornerTurns)
+                                        : cornerTurns.concat([head.clearDir]);
+        if (insertModule(gr, gc, guardDirs, true, true)) {
+          chainHeads[i] = placedBlocks[placedBlocks.length - 1];
+        }
+      }
+    }
+
+    kindPool = [];
+    for (let i = 0; i < params.rotatorCount; i++) kindPool.push('R');
+    for (let i = 0; i < stdBudget; i++) kindPool.push('M');
+    shuffleArray(kindPool);
+    while (kindPool.length > 0) {
+      const candidates = [];
+      for (let rr = 0; rr < size; rr++) {
+        for (let cc = 0; cc < size; cc++) {
+          if (cells[rr * size + cc] !== '.') continue;
+          if (clearDirsNow(rr, cc).length > 0) candidates.push({ r: rr, c: cc });
+        }
+      }
+      if (candidates.length === 0) break;
+
+      const prime = [];
+      for (let i = 0; i < placedBlocks.length; i++) {
+        const block = placedBlocks[i];
+        if (!procRayScan(cells, size, block.r, block.c, block.clearDir).isClear) continue;
+        const vec = dirVector(block.clearDir);
+        const fr = block.r + vec.y;
+        const fc = block.c + vec.x;
+        if (!procInBounds(size, fr, fc)) continue;
+        if (cells[fr * size + fc] !== '.') continue;
+        const dup = prime.some(function (k) { return k.r === fr && k.c === fc; });
+        if (!dup) prime.push({ r: fr, c: fc, dir: block.clearDir });
+      }
+
+      let target;
+      if (prime.length > 0) {
+        target = prime[Math.floor(Math.random() * prime.length)];
+      } else {
+        target = candidates[Math.floor(Math.random() * candidates.length)];
+        target.dir = -1;
+      }
+      if (!insertModule(target.r, target.c, target.dir === -1 ? [] : [target.dir], false, false)) {
+        break;
+      }
+    }
+
+    const total = placedBlocks.length;
+    for (let j = 0; j < total; j++) {
+      const block = placedBlocks[j];
+      const turnIndex = (total - 1) - j;
+      let angle = block.clearDir;
+      if (block.kind === 'R') {
+        angle = (block.clearDir - (turnIndex * 90) % 360 + 360) % 360;
+      }
+      cells[block.r * size + block.c] = block.kind + angle;
+    }
+
+    return {
+      cells: cells,
+      size: size,
+      placedBlocks: placedBlocks,
+      placedCount: total
+    };
+  }
+
+  /* Inyección de las 4 mecánicas del Sprint 6 sobre el tablero base.
+     Si se inyectan módulos SHIELDED ('H<ang>:2'), se recalculan los
+     ángulos iniciales de todos los ROTATOR sumando los turnos extra de
+     ruptura de escudo que ocurren antes de su extracción canónica.   */
+  function injectSectorMechanics(built, curve) {
+    const size = built.size;
+    const cells = built.cells.slice();
+    const placedBlocks = built.placedBlocks;
+    const total = placedBlocks.length;
+    const mechanic = curve.mechanic;
+    const specialCount = curve.specialCount;
+
+    // Lista de mecánicas activas en este sector
+    const mechanicsToApply = (mechanic === 'ALL_MIXED')
+      ? ['SHIELDED', 'LINKED_PAIR', 'WORMHOLE', 'VOLATILE_BOMB']
+      : [mechanic];
+
+    // Índices disponibles dentro de placedBlocks para convertir módulos estándar
+    const standardIndices = [];
+    for (let j = 0; j < total; j++) {
+      if (placedBlocks[j].kind === 'M') standardIndices.push(j);
+    }
+    shuffleArray(standardIndices);
+
+    // Registro de qué bloques reciben escudo (j -> true) para ajustar ROTATORs
+    const shieldedAt = new Array(total).fill(false);
+
+    // 1) Inyección de SHIELDED ('H<ang>:2')
+    if (mechanicsToApply.indexOf('SHIELDED') !== -1) {
+      const count = (mechanic === 'ALL_MIXED') ? 1 : specialCount;
+      let injected = 0;
+      while (injected < count && standardIndices.length > 0) {
+        const j = standardIndices.pop();
+        const b = placedBlocks[j];
+        cells[b.r * size + b.c] = 'H' + b.clearDir + ':2';
+        shieldedAt[j] = true;
+        injected++;
+      }
+    }
+
+    // Recalcular ángulos de ROTATOR considerando los turnos extra por escudos
+    // En el peel inverso, los bloques j+1 .. total-1 salen ANTES que el bloque j.
+    let extraTurnsSoFar = 0;
+    for (let j = total - 1; j >= 0; j--) {
+      const b = placedBlocks[j];
+      const baseTurnIndex = (total - 1) - j;
+      if (b.kind === 'R') {
+        const effectiveTurns = baseTurnIndex + extraTurnsSoFar;
+        const adjustedAngle = (b.clearDir - (effectiveTurns * 90) % 360 + 360) % 360;
+        cells[b.r * size + b.c] = 'R' + adjustedAngle;
+      }
+      if (shieldedAt[j]) {
+        extraTurnsSoFar += 1; // romper el escudo gasta 1 turno extra y gira los ROTATOR
+      }
+    }
+
+    // 2) Inyección de LINKED_PAIR ('L<ang>:<pairId>')
+    // Para preservar resolubilidad inmediata en el peel, buscamos pares
+    // de bloques consecutivos en el orden inverso (j y j-1) cuyas trayectorias
+    // ya estén despejadas simultáneamente al momento de su extracción.
+    if (mechanicsToApply.indexOf('LINKED_PAIR') !== -1) {
+      const targetPairs = (mechanic === 'ALL_MIXED') ? 1 : Math.min(2, specialCount);
+      let pairsCreated = 0;
+      const usedInPair = new Set();
+
+      for (let j = total - 1; j >= 1 && pairsCreated < targetPairs; j--) {
+        if (usedInPair.has(j) || usedInPair.has(j - 1)) continue;
+        const b1 = placedBlocks[j];
+        const b2 = placedBlocks[j - 1];
+        if (b1.kind !== 'M' || b2.kind !== 'M') continue;
+        if (shieldedAt[j] || shieldedAt[j - 1]) continue;
+        // Evitar que b1 esté directamente en la línea de disparo de b2 o viceversa
+        const sameRowBlocked = (b1.r === b2.r) && (b1.clearDir === 90 || b1.clearDir === 270 || b2.clearDir === 90 || b2.clearDir === 270);
+        const sameColBlocked = (b1.c === b2.c) && (b1.clearDir === 0 || b1.clearDir === 180 || b2.clearDir === 0 || b2.clearDir === 180);
+        if (sameRowBlocked || sameColBlocked) continue;
+
+        const pairId = pairsCreated + 1;
+        cells[b1.r * size + b1.c] = 'L' + b1.clearDir + ':' + pairId;
+        cells[b2.r * size + b2.c] = 'L' + b2.clearDir + ':' + pairId;
+        usedInPair.add(j);
+        usedInPair.add(j - 1);
+        pairsCreated++;
+      }
+    }
+
+    // 3) Inyección de WORMHOLE ('W1' y 'W2')
+    // Se colocan en celdas vacías donde al menos un módulo o portal
+    // pueda aprovechar el salto o donde no bloqueen sin salida.
+    if (mechanicsToApply.indexOf('WORMHOLE') !== -1) {
+      const emptyCells = [];
+      for (let rr = 0; rr < size; rr++) {
+        for (let cc = 0; cc < size; cc++) {
+          if (cells[rr * size + cc] === '.') emptyCells.push({ r: rr, c: cc });
+        }
+      }
+      shuffleArray(emptyCells);
+      if (emptyCells.length >= 2) {
+        const p1 = emptyCells[0];
+        const p2 = emptyCells[1];
+        cells[p1.r * size + p1.c] = 'W1';
+        cells[p2.r * size + p2.c] = 'W2';
+      }
+    }
+
+    // 4) Inyección de VOLATILE_BOMB ('B<ang>:<countdown>')
+    // El bloque en posición inversa `turnIndex` será expulsado en el turno
+    // `turnIndex + extraTurnsBeforeIt`. Le asignamos un countdown con holgura
+    // suficiente (entre 3 y 6) para que sea desactivable a tiempo.
+    if (mechanicsToApply.indexOf('VOLATILE_BOMB') !== -1) {
+      const targetBombs = (mechanic === 'ALL_MIXED') ? 1 : Math.min(2, specialCount);
+      let bombsCreated = 0;
+      // Priorizar bloques que salen en los primeros turnos (j cerca de total - 1)
+      for (let j = total - 1; j >= 0 && bombsCreated < targetBombs; j--) {
+        const b = placedBlocks[j];
+        const tok = cells[b.r * size + b.c];
+        if (tok[0] !== 'M') continue;
+        const turnOrder = (total - 1) - j; // 0 = primero en salir, 1 = segundo...
+        if (turnOrder > 4) continue;
+        const countdown = Math.min(6, Math.max(3, turnOrder + 2 + Math.floor(Math.random() * 2)));
+        cells[b.r * size + b.c] = 'B' + b.clearDir + ':' + countdown;
+        bombsCreated++;
+      }
+    }
+
+    // Serializar a matrix[]
+    const matrix = [];
+    for (let rr = 0; rr < size; rr++) {
+      const rowTokens = [];
+      for (let cc = 0; cc < size; cc++) rowTokens.push(cells[rr * size + cc]);
+      matrix.push(rowTokens.join(' '));
+    }
+    return matrix;
+  }
+
+  /* ------------------------------------------------------------
+     SOLVER BFS UNIFICADO: solveAdvancedBFS(matrix, 12000)
+     Simula las 4 mecánicas del Sprint 6 + mecánicas base:
+     - SHIELDED ('H<ang>:2'): primer toque con vía libre baja a 'M<ang>'
+       en 1 turno y gira los ROTATORs +90° y descuenta bombas.
+     - LINKED_PAIR ('L<ang>:<pairId>'): evalúa ambos miembros del par
+       simultáneamente; si ambos tienen vía libre salen en 1 turno.
+     - WORMHOLE ('W1' <-> 'W2'): teletransporte de rayos con maxHops = 2.
+     - VOLATILE_BOMB ('B<ang>:<countdown>'): cada turno exitoso resta 1
+       al contador de las bombas restantes; si alguna llega a 0, la
+       rama es INVÁLIDA (explosión).
+     ------------------------------------------------------------ */
+  function solveAdvancedBFS(matrix, maxStates = PROC_BFS_MAX_STATES) {
+    const rows = matrix.length;
+    const cols = matrix[0].trim().split(/\s+/).length;
+    const start = [];
+    let shipIdx = -1;
+
+    for (let r = 0; r < rows; r++) {
+      const tokens = matrix[r].trim().split(/\s+/);
+      for (let c = 0; c < cols; c++) {
+        const token = tokens[c];
+        start.push(token);
+        if (token[0] === 'S') shipIdx = r * cols + c;
+      }
+    }
+    if (shipIdx === -1) return null;
+
+    const rayClear = function (stateCells, fromIdx, angle) {
+      const r = Math.floor(fromIdx / cols);
+      const c = fromIdx % cols;
+      return simulateRayWithPortals(stateCells, rows, cols, r, c, angle).isClear;
+    };
+
+    const shipCanEscape = function (stateCells) {
+      return SHIP_ESCAPE_SCAN_ORDER.some(function (dir) {
+        return rayClear(stateCells, shipIdx, dir);
+      });
+    };
+
+    // Aplica efectos post-turno exitoso: rotar ROTATOR +90° y descontar bombas.
+    // Devuelve false si alguna bomba activa detona (countdown <= 0).
+    const applyTurnEffects = function (stateCells) {
+      for (let j = 0; j < stateCells.length; j++) {
+        const other = stateCells[j];
+        const kind = other[0];
+        if (kind === 'R') {
+          const ang = parseInt(other.slice(1), 10);
+          stateCells[j] = 'R' + ((ang + 90) % 360);
+        } else if (kind === 'B') {
+          const colon = other.indexOf(':');
+          const angPart = other.slice(1, colon);
+          const cd = parseInt(other.slice(colon + 1), 10) - 1;
+          if (cd <= 0) return false; // bomba detonó: rama inválida
+          stateCells[j] = 'B' + angPart + ':' + cd;
+        }
+      }
+      return true;
+    };
+
+    const visited = new Set();
+    const keyOf = function (stateCells) { return stateCells.join(' '); };
+    let frontier = [start];
+    visited.add(keyOf(start));
+    let explored = 1;
+    let moves = 0;
+
+    while (frontier.length > 0) {
+      const next = [];
+      for (let f = 0; f < frontier.length; f++) {
+        const stateCells = frontier[f];
+        if (shipCanEscape(stateCells)) return moves;
+
+        const evaluatedPairs = new Set();
+
+        for (let i = 0; i < stateCells.length; i++) {
+          const token = stateCells[i];
+          const kind = token[0];
+
+          if (kind === 'M' || kind === 'R' || kind === 'B') {
+            const colon = token.indexOf(':');
+            const angle = parseInt(colon === -1 ? token.slice(1) : token.slice(1, colon), 10);
+            if (!rayClear(stateCells, i, angle)) continue;
+
+            const child = stateCells.slice();
+            child[i] = '.';
+            if (!applyTurnEffects(child)) continue;
+
+            const key = keyOf(child);
+            if (!visited.has(key)) {
+              visited.add(key);
+              explored++;
+              if (explored > maxStates) return null;
+              next.push(child);
+            }
+          } else if (kind === 'H') {
+            // Módulo Blindado: con vía libre rompe escudo -> 'M<ang>' en 1 turno
+            const colon = token.indexOf(':');
+            const angle = parseInt(token.slice(1, colon), 10);
+            const hp = parseInt(token.slice(colon + 1), 10);
+            if (!rayClear(stateCells, i, angle)) continue;
+
+            const child = stateCells.slice();
+            child[i] = (hp > 1) ? ('M' + angle) : '.';
+            if (!applyTurnEffects(child)) continue;
+
+            const key = keyOf(child);
+            if (!visited.has(key)) {
+              visited.add(key);
+              explored++;
+              if (explored > maxStates) return null;
+              next.push(child);
+            }
+          } else if (kind === 'L') {
+            // Módulos Vinculados: buscar todos los miembros con el mismo pairId
+            const colon = token.indexOf(':');
+            const pairId = token.slice(colon + 1);
+            if (evaluatedPairs.has(pairId)) continue;
+            evaluatedPairs.add(pairId);
+
+            const members = [];
+            for (let k = 0; k < stateCells.length; k++) {
+              const tk = stateCells[k];
+              if (tk[0] === 'L') {
+                const cIdx = tk.indexOf(':');
+                if (tk.slice(cIdx + 1) === pairId) {
+                  members.push({ idx: k, angle: parseInt(tk.slice(1, cIdx), 10) });
+                }
+              }
+            }
+
+            // Todos los miembros deben tener vía libre simultánea
+            const allClear = members.every(function (m) {
+              return rayClear(stateCells, m.idx, m.angle);
+            });
+            if (!allClear) continue;
+
+            const child = stateCells.slice();
+            for (let m = 0; m < members.length; m++) {
+              child[members[m].idx] = '.';
+            }
+            if (!applyTurnEffects(child)) continue;
+
+            const key = keyOf(child);
+            if (!visited.has(key)) {
+              visited.add(key);
+              explored++;
+              if (explored > maxStates) return null;
+              next.push(child);
+            }
+          }
+        }
+      }
+      frontier = next;
+      moves++;
+    }
+    return null;
+  }
+
+  // Alias de compatibilidad hacia atrás
+  function solveLevelBFS(matrix, maxStates = PROC_BFS_MAX_STATES) {
+    return solveAdvancedBFS(matrix, maxStates);
+  }
+
+  function rotateTokensCW(tokens2d) {
+    const n = tokens2d.length;
+    const out = [];
+    for (let r = 0; r < n; r++) {
+      const row = new Array(n);
+      for (let c = 0; c < n; c++) {
+        const token = tokens2d[n - 1 - c][r];
+        if (token === '.' || token === 'A' || token === 'W1' || token === 'W2') {
+          row[c] = token;
+        } else {
+          const colon = token.indexOf(':');
+          if (colon === -1) {
+            row[c] = token[0] + ((parseInt(token.slice(1), 10) + 90) % 360);
+          } else {
+            const ang = (parseInt(token.slice(1, colon), 10) + 90) % 360;
+            row[c] = token[0] + ang + token.slice(colon);
+          }
+        }
+      }
+      out.push(row);
+    }
+    return out;
+  }
+
+  function recycleCampaignTemplate(size) {
+    const pool = LEVELS_CONFIG.filter(function (cfg) { return cfg.size === size; });
+    const candidates = shuffleArray(pool.length > 0 ? pool : LEVELS_CONFIG.slice());
+    let salvage = null;
+    for (let i = 0; i < candidates.length; i++) {
+      const source = candidates[i];
+      const quarterTurns = 1 + Math.floor(Math.random() * 3);
+      let tokens2d = source.matrix.map(function (row) { return row.trim().split(/\s+/); });
+      for (let t = 0; t < quarterTurns; t++) tokens2d = rotateTokensCW(tokens2d);
+      const matrix = tokens2d.map(function (row) { return row.join(' '); });
+      const optimalMoves = solveAdvancedBFS(matrix, PROC_BFS_MAX_STATES);
+      if (optimalMoves !== null) {
+        return { matrix: matrix, optimalMoves: optimalMoves, source: source.name, rotationDeg: quarterTurns * 90 };
+      }
+      if (salvage === null) {
+        salvage = { matrix: matrix, optimalMoves: source.movesBase, source: source.name, rotationDeg: quarterTurns * 90 };
+      }
+    }
+    return salvage;
+  }
+
+  /* Generación procedural con curva de sectores y hasta 50 intentos
+     filtrados por solveAdvancedBFS(matrix, 12000).                      */
+  function generateProceduralLevel(n) {
+    const params = proceduralParams(n);
+    const curve = params.curve;
+    const size = params.size;
+
+    let attempts = 0;
+    let bestMatrix = null;
+    let bestOptimalMoves = -1;
+
+    while (attempts < PROC_GEN_ATTEMPTS) {
+      attempts++;
+      const built = buildProceduralBoard(params);
+      if (built === null) continue;
+
+      const candidateMatrix = injectSectorMechanics(built, curve);
+      const optimalMoves = solveAdvancedBFS(candidateMatrix, PROC_BFS_MAX_STATES);
+
+      if (optimalMoves !== null && optimalMoves > 0) {
+        if (optimalMoves >= curve.targetMinDepth) {
+          bestMatrix = candidateMatrix;
+          bestOptimalMoves = optimalMoves;
+          break; // Cumple la profundidad mínima exigida del sector
+        }
+        if (optimalMoves > bestOptimalMoves) {
+          bestMatrix = candidateMatrix;
+          bestOptimalMoves = optimalMoves;
+        }
+      }
+    }
+
+    if (bestMatrix === null) {
+      const recycled = recycleCampaignTemplate(size);
+      bestMatrix = recycled.matrix;
+      bestOptimalMoves = recycled.optimalMoves;
+    }
+
+    const movesBase = bestOptimalMoves + params.movesMargin;
+
+    // Log de testing exigido en consola (Sprint 6)
+    console.log('[INCREMENTAL_GEN]', {
+      level: n,
+      sector: curve.sectorName,
+      mechanic: curve.mechanic,
+      attempts: attempts,
+      targetMinDepth: curve.targetMinDepth,
+      actualOptimalMoves: bestOptimalMoves,
+      movesBase: movesBase
+    });
+
+    return {
+      name: curve.sectorName,
+      hudLabel: curve.hudLabel,
+      size: size,
+      movesBase: movesBase,
+      timeLimitMs: params.timeLimitMs,
+      matrix: bestMatrix,
+      procedural: true
+    };
+  }
+
+  function getLevelConfig(n) {
+    const levelNumber = Math.max(1, Math.floor(Number(n)) || 1);
+    if (levelNumber < PROC_FIRST_LEVEL) {
+      const cfg = LEVELS_CONFIG[levelNumber - 1];
+      return {
+        name: cfg.name,
+        hudLabel: cfg.name.toUpperCase(),
+        size: cfg.size,
+        movesBase: cfg.movesBase,
+        timeLimitMs: cfg.timeLimitMs,
+        matrix: cfg.matrix,
+        procedural: false
+      };
+    }
+    if (proceduralLevelCache[levelNumber] === undefined) {
+      proceduralLevelCache[levelNumber] = generateProceduralLevel(levelNumber);
+    }
+    return proceduralLevelCache[levelNumber];
+  }
+
+  function clearProceduralLevels() {
+    const keys = Object.keys(proceduralLevelCache);
+    for (let i = 0; i < keys.length; i++) delete proceduralLevelCache[keys[i]];
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 6 · MOTOR DE RAYCASTING DISCRETO (CON PORTALES W1 <-> W2)
+     ------------------------------------------------------------ */
+
+  const DIR_VECTORS = {
+    0:   { x:  0, y: -1 },
+    90:  { x:  1, y:  0 },
+    180: { x:  0, y:  1 },
+    270: { x: -1, y:  0 }
+  };
+
+  function dirVector(angle) {
+    return DIR_VECTORS[angle] || DIR_VECTORS[0];
+  }
+
+  // Serializa la grilla viva para compartir exactamente la misma física
+  // de portales con simulateRayWithPortals() del solver BFS.
+  function serializeLiveGrid() {
+    const cells = new Array(GRID_ROWS * GRID_COLS).fill('.');
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const e = grid[r][c];
+        if (e === null) continue;
+        if (e.type === 'ASTEROID') cells[r * GRID_COLS + c] = 'A';
+        else if (e.type === 'WORMHOLE') cells[r * GRID_COLS + c] = e.portalId;
+        else if (e.type === 'SHIP') cells[r * GRID_COLS + c] = 'S' + e.angle;
+        else if (e.type === 'STANDARD') cells[r * GRID_COLS + c] = 'M' + e.angle;
+        else if (e.type === 'ROTATOR') cells[r * GRID_COLS + c] = 'R' + e.angle;
+        else if (e.type === 'SHIELDED') cells[r * GRID_COLS + c] = 'H' + e.angle + ':' + e.hp;
+        else if (e.type === 'LINKED_PAIR') cells[r * GRID_COLS + c] = 'L' + e.angle + ':' + e.pairId;
+        else if (e.type === 'VOLATILE_BOMB') cells[r * GRID_COLS + c] = 'B' + e.angle + ':' + e.countdown;
+      }
+    }
+    return cells;
+  }
+
+  // Proyecta el rayo discreto desde (row, col) en dirección `angle`
+  // soportando teletransporte instantáneo entre W1 <-> W2 (maxHops = 2).
+  function raycast(row, col, angle) {
+    const cells = serializeLiveGrid();
+    const sim = simulateRayWithPortals(cells, GRID_ROWS, GRID_COLS, row, col, angle);
+
+    // Distancia en celdas antes del primer portal o antes del bloqueo directo
+    let distanceCells = 0;
+    if (sim.obstacleAt !== null) {
+      if (sim.portalTransitions.length === 0) {
+        distanceCells = Math.abs(sim.obstacleAt[0] - row) + Math.abs(sim.obstacleAt[1] - col);
+      } else {
+        // Hubo salto por portal: distancia hasta el portal de entrada
+        const firstEntry = sim.portalTransitions[0].entry;
+        distanceCells = Math.abs(firstEntry[0] - row) + Math.abs(firstEntry[1] - col);
+      }
+    }
+
+    return {
+      pathCells: sim.pathCells,
+      isClear: sim.isClear,
+      obstacleAt: sim.obstacleAt,
+      distanceCells: distanceCells,
+      portalTransitions: sim.portalTransitions
+    };
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 7 · ACTIVACIÓN DE ENTIDADES (INCLUYE LAS 4 MECÁNICAS
+     DEL SPRINT 6), FLUJO DE NIVEL Y JUICINESS
+     ------------------------------------------------------------ */
+
+  // Busca todos los módulos LINKED_PAIR en la matriz con el mismo pairId
+  function findLinkedPairMembers(pairId) {
+    const members = [];
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const e = grid[r][c];
+        if (e !== null && e.type === 'LINKED_PAIR' && e.pairId === pairId) {
+          members.push(e);
+        }
+      }
+    }
+    return members;
+  }
+
+  function activateCell(row, col, deviceType, keyOrGesture) {
+    if (row < 0 || row >= GRID_ROWS || col < 0 || col >= GRID_COLS) return;
+    const entity = grid[row][col];
+    if (entity === null) return;
+
+    console.log('[INPUT]', { deviceType: deviceType, keyOrGesture: keyOrGesture, targetCell: [row, col], entityType: entity.type });
+
+    // 1) ASTEROID: inamovible
+    if (entity.type === 'ASTEROID') {
+      addScreenShake(2, 80);
+      return;
+    }
+
+    // 2) WORMHOLE: celda pasiva no activable (micro-shake suave sin penalización)
+    if (entity.type === 'WORMHOLE') {
+      addScreenShake(2, 70);
+      return;
+    }
+
+    // 3) SHIP: escape central
+    if (entity.type === 'SHIP') {
+      activateShip(entity);
+      return;
+    }
+
+    // 4) LINKED_PAIR ('L<ang>:<pairId>'): evaluación y expulsión simultánea
+    if (entity.type === 'LINKED_PAIR') {
+      const members = findLinkedPairMembers(entity.pairId);
+      const evals = members.map(function (m) {
+        return { entity: m, ray: raycast(m.row, m.col, m.angle) };
+      });
+      const allClear = evals.every(function (ev) { return ev.ray.isClear; });
+
+      if (allClear) {
+        for (let i = 0; i < evals.length; i++) {
+          ejectEntity(evals[i].entity, evals[i].entity.angle, MODULE_EJECT_SPEED, evals[i].ray);
+        }
+        movesUsed++; // Cuenta como 1 jugada combinada
+        triggerRotatorsUpdate();
+      } else {
+        levelTimer = Math.max(0, levelTimer - BLOCK_PENALTY_MS);
+        playSfx('blocked_thud');
+        addScreenShake(SHAKE_MAGNITUDE_PX, SHAKE_DURATION_MS);
+
+        for (let i = 0; i < evals.length; i++) {
+          const ev = evals[i];
+          const disp = ev.ray.isClear
+            ? BOUNCE_MIN_NUDGE
+            : Math.max(BOUNCE_MIN_NUDGE, ev.ray.distanceCells * CELL_STRIDE - MODULE_SIZE);
+          startBounce(ev.entity, ev.entity.angle, disp);
+          if (!ev.ray.isClear && ev.ray.obstacleAt !== null) {
+            addBlockerFlash(ev.ray.obstacleAt[0], ev.ray.obstacleAt[1]);
+            const from = getCellCenter(ev.entity.row, ev.entity.col);
+            const to   = getCellCenter(ev.ray.obstacleAt[0], ev.ray.obstacleAt[1]);
+            addImpactLine(from.x, from.y, to.x, to.y);
+          }
+        }
+      }
+      return;
+    }
+
+    // 5) SHIELDED ('H<ang>:2'): 2 HP, el primer impacto con vía libre
+    //    lo convierte en STANDARD sin abandonar el tablero.
+    if (entity.type === 'SHIELDED') {
+      const ray = raycast(row, col, entity.angle);
+      console.log('[RAYCAST]', { from: [row, col], dir: entity.angle, pathCells: ray.pathCells, isClear: ray.isClear, obstacleAt: ray.obstacleAt });
+
+      if (ray.isClear) {
+        entity.hp -= 1;
+        if (entity.hp <= 1) {
+          // Mutación a STANDARD ('M<ang>')
+          entity.type = 'STANDARD';
+          entity.hp = 1;
+          playSfx('shield_crack');
+          spawnEjectBurst(entity.visualX, entity.visualY, COLORS.cyan); // 8 partículas cian
+          cellPulses.set(entity.row + ',' + entity.col, { elapsed: 0 });
+          movesUsed++;
+          triggerRotatorsUpdate();
+        } else {
+          ejectEntity(entity, entity.angle, MODULE_EJECT_SPEED, ray);
+          movesUsed++;
+          triggerRotatorsUpdate();
+        }
+      } else {
+        const displacement = Math.max(BOUNCE_MIN_NUDGE, ray.distanceCells * CELL_STRIDE - MODULE_SIZE);
+        startBounce(entity, entity.angle, displacement);
+        levelTimer = Math.max(0, levelTimer - BLOCK_PENALTY_MS);
+        playSfx('blocked_thud');
+        addScreenShake(SHAKE_MAGNITUDE_PX, SHAKE_DURATION_MS);
+        addBlockerFlash(ray.obstacleAt[0], ray.obstacleAt[1]);
+        const from = getCellCenter(row, col);
+        const to   = getCellCenter(ray.obstacleAt[0], ray.obstacleAt[1]);
+        addImpactLine(from.x, from.y, to.x, to.y);
+      }
+      return;
+    }
+
+    // 6) STANDARD, ROTATOR y VOLATILE_BOMB: evaluación estándar con soporte de portales
+    const ray = raycast(row, col, entity.angle);
+    console.log('[RAYCAST]', { from: [row, col], dir: entity.angle, pathCells: ray.pathCells, isClear: ray.isClear, obstacleAt: ray.obstacleAt });
+
+    if (ray.isClear) {
+      ejectEntity(entity, entity.angle, MODULE_EJECT_SPEED, ray);
+      movesUsed++;
+      triggerRotatorsUpdate();
+    } else {
+      const displacement = Math.max(BOUNCE_MIN_NUDGE, ray.distanceCells * CELL_STRIDE - MODULE_SIZE);
+      startBounce(entity, entity.angle, displacement);
+      levelTimer = Math.max(0, levelTimer - BLOCK_PENALTY_MS);
+      playSfx('blocked_thud');
+      addScreenShake(SHAKE_MAGNITUDE_PX, SHAKE_DURATION_MS);
+      addBlockerFlash(ray.obstacleAt[0], ray.obstacleAt[1]);
+      const from = getCellCenter(row, col);
+      const to   = getCellCenter(ray.obstacleAt[0], ray.obstacleAt[1]);
+      addImpactLine(from.x, from.y, to.x, to.y);
+    }
+  }
+
+  function activateShip(entity) {
+    const evaluations = SHIP_ESCAPE_SCAN_ORDER.map(function (dir) {
+      return { dir: dir, ray: raycast(entity.row, entity.col, dir) };
+    });
+    for (const ev of evaluations) {
+      console.log('[RAYCAST]', { from: [entity.row, entity.col], dir: ev.dir, pathCells: ev.ray.pathCells, isClear: ev.ray.isClear, obstacleAt: ev.ray.obstacleAt });
+    }
+    const escape = evaluations.find(function (ev) { return ev.ray.isClear; });
+    if (escape) {
+      ejectEntity(entity, escape.dir, SHIP_EJECT_SPEED, escape.ray);
+      const delta = shortestAngleDelta(entity.visualAngle, escape.dir);
+      entity.rotationTween = { from: entity.visualAngle, to: entity.visualAngle + delta, elapsed: 0, duration: ROTATOR_TWEEN_MS };
+      shipEscaped = true;
+      console.log('[SHIP_ESCAPE]', { from: [entity.row, entity.col], exitDir: escape.dir, speed: SHIP_EJECT_SPEED, movesUsed: movesUsed, levelTimer: levelTimer });
+      startLevelClear();
+    } else {
+      playSfx('blocked_thud');
+      startBounce(entity, 0, SHIP_BOUNCE_NUDGE);
+      const firstBlocked = evaluations.find(function (ev) { return ev.ray.obstacleAt !== null; });
+      if (firstBlocked !== undefined) {
+        addBlockerFlash(firstBlocked.ray.obstacleAt[0], firstBlocked.ray.obstacleAt[1]);
+        const from = getCellCenter(entity.row, entity.col);
+        const to   = getCellCenter(firstBlocked.ray.obstacleAt[0], firstBlocked.ray.obstacleAt[1]);
+        addImpactLine(from.x, from.y, to.x, to.y);
+      }
+    }
+  }
+
+  /* Expulsa una entidad: libera su celda lógica al instante y, si el
+     rayo atravesó un portal (W1 <-> W2), configura el teletransporte
+     visual en el punto exacto de entrada al portal de origen hacia
+     el portal de salida manteniendo la velocidad y dirección.         */
+  function ejectEntity(entity, dirAngle, speed, ray = null) {
+    grid[entity.row][entity.col] = null;
+    entity.bounce = null;
+    const dir = dirVector(dirAngle);
+
+    let warpQueue = [];
+    if (ray !== null && ray.portalTransitions && ray.portalTransitions.length > 0) {
+      warpQueue = ray.portalTransitions.map(function (tr) {
+        return {
+          entryCenter: getCellCenter(tr.entry[0], tr.entry[1]),
+          exitCenter:  getCellCenter(tr.exit[0], tr.exit[1])
+        };
+      });
+    }
+
+    animatingEntities.push({
+      entity: entity,
+      vx: dir.x * speed,
+      vy: dir.y * speed,
+      dirX: dir.x,
+      dirY: dir.y,
+      warpQueue: warpQueue
+    });
+
+    if (entity.type === 'SHIP') {
+      playSfx('ship_escape');
+      spawnShipBurst(entity.visualX, entity.visualY);
+    } else {
+      playSfx('tap_slide');
+      spawnEjectBurst(entity.visualX, entity.visualY, archetypeColor(entity));
+      cellPulses.set(entity.row + ',' + entity.col, { elapsed: 0 });
+    }
+  }
+
+  function archetypeColor(entity) {
+    if (entity.type === 'ROTATOR') return ROTATOR_COLOR;
+    if (entity.type === 'SHIELDED') return COLORS.cyan;
+    if (entity.type === 'LINKED_PAIR') return LINKED_PAIR_COLORS[entity.pairId] || LINKED_PAIR_COLORS[1];
+    if (entity.type === 'VOLATILE_BOMB') return BOMB_COLOR;
+    return (entity.angle === 90 || entity.angle === 270)
+      ? STANDARD_COLORS.horizontal
+      : STANDARD_COLORS.vertical;
+  }
+
+  function startBounce(entity, dirAngle, displacement) {
+    const dir = dirVector(dirAngle);
+    entity.bounce = {
+      dirX: dir.x, dirY: dir.y,
+      displacement: displacement,
+      elapsed: 0,
+      offsetX: 0, offsetY: 0
+    };
+  }
+
+  /* Observador de turno exitoso (Sprint 2-6):
+     1) Gira +90° todos los ROTATOR restantes.
+     2) Descuenta 1 al countdown de todas las VOLATILE_BOMB activas;
+        si alguna llega a 0, detona en su celda (-5.000 ms al reloj,
+        shake 6 px / 250 ms y 16 partículas rojas/amarillas).          */
+  function triggerRotatorsUpdate() {
+    const rotatorsList = [];
+    const explodingBombs = [];
+
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const e = grid[r][c];
+        if (e === null) continue;
+        if (e.type === 'ROTATOR') {
+          e.angle = (e.angle + 90) % 360;
+          e.rotationTween = { from: e.visualAngle, to: e.visualAngle + 90, elapsed: 0, duration: ROTATOR_TWEEN_MS };
+          rotatorsList.push(e);
+        } else if (e.type === 'VOLATILE_BOMB') {
+          e.countdown -= 1;
+          if (e.countdown <= 0) {
+            explodingBombs.push(e);
+          }
+        }
+      }
+    }
+
+    if (rotatorsList.length > 0) {
+      playSfx('rotate_click');
+      console.log('[ROTATORS_UPDATED]', rotatorsList.map(function (r) { return { pos: [r.row, r.col], newAngle: r.angle }; }));
+    }
+
+    if (explodingBombs.length > 0) {
+      for (let i = 0; i < explodingBombs.length; i++) {
+        detonateVolatileBomb(explodingBombs[i]);
+      }
+    }
+  }
+
+  function detonateVolatileBomb(bomb) {
+    grid[bomb.row][bomb.col] = null;
+    spawnBombExplosion(bomb.visualX, bomb.visualY);
+    addScreenShake(BOMB_SHAKE_PX, BOMB_SHAKE_MS);
+    playSfx('blocked_thud');
+    levelTimer = Math.max(0, levelTimer - BOMB_EXPLODE_PENALTY_MS);
+    if (levelTimer <= 0 && gameState === 'PLAYING' && !shipEscaped) {
+      failLevel('TIEMPO AGOTADO');
+    }
+  }
+
+  function updateEntityAnimations(entity, dt) {
+    if (entity.rotationTween !== null) {
+      const tw = entity.rotationTween;
+      tw.elapsed += dt;
+      const t = Math.min(1, tw.elapsed / tw.duration);
+      entity.visualAngle = tw.from + (tw.to - tw.from) * easeOutCubic(t);
+      if (t >= 1) {
+        entity.visualAngle = tw.to;
+        entity.rotationTween = null;
+      }
+    }
+    if (entity.bounce !== null) {
+      const b = entity.bounce;
+      b.elapsed += dt;
+      if (b.elapsed < BOUNCE_OUT_MS) {
+        const k = b.elapsed / BOUNCE_OUT_MS;
+        b.offsetX = b.dirX * b.displacement * k;
+        b.offsetY = b.dirY * b.displacement * k;
+      } else if (b.elapsed < BOUNCE_OUT_MS + BOUNCE_BACK_MS) {
+        const k = (b.elapsed - BOUNCE_OUT_MS) / BOUNCE_BACK_MS;
+        const back = 1 - easeOutQuad(k);
+        b.offsetX = b.dirX * b.displacement * back;
+        b.offsetY = b.dirY * b.displacement * back;
+      } else {
+        entity.bounce = null;
+      }
+    }
+  }
+
+  function updateAnimatingEntities(dt) {
+    const dtSeconds = dt / 1000;
+    for (let i = animatingEntities.length - 1; i >= 0; i--) {
+      const anim = animatingEntities[i];
+      anim.entity.visualX += anim.vx * dtSeconds;
+      anim.entity.visualY += anim.vy * dtSeconds;
+      updateEntityAnimations(anim.entity, dt);
+
+      // Teletransporte visual al alcanzar el centro del portal de entrada
+      if (anim.warpQueue && anim.warpQueue.length > 0) {
+        const nextWarp = anim.warpQueue[0];
+        const passed =
+          (anim.dirX > 0 && anim.entity.visualX >= nextWarp.entryCenter.x) ||
+          (anim.dirX < 0 && anim.entity.visualX <= nextWarp.entryCenter.x) ||
+          (anim.dirY > 0 && anim.entity.visualY >= nextWarp.entryCenter.y) ||
+          (anim.dirY < 0 && anim.entity.visualY <= nextWarp.entryCenter.y);
+        if (passed) {
+          spawnEjectBurst(nextWarp.entryCenter.x, nextWarp.entryCenter.y, WORMHOLE_CYAN);
+          anim.entity.visualX = nextWarp.exitCenter.x;
+          anim.entity.visualY = nextWarp.exitCenter.y;
+          spawnEjectBurst(nextWarp.exitCenter.x, nextWarp.exitCenter.y, WORMHOLE_MAGENTA);
+          playSfx('portal_warp');
+          anim.warpQueue.shift();
+        }
+      }
+
+      const out =
+        anim.entity.visualX < -EJECT_MARGIN ||
+        anim.entity.visualX > LOGICAL_WIDTH + EJECT_MARGIN ||
+        anim.entity.visualY < -EJECT_MARGIN ||
+        anim.entity.visualY > LOGICAL_HEIGHT + EJECT_MARGIN;
+      if (out) animatingEntities.splice(i, 1);
+    }
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 7B · FLUJO DE NIVEL: BONUS, ZONA FLOW Y PROGRESIÓN
+     ------------------------------------------------------------ */
+
+  function startLevelClear() {
+    setState('LEVEL_CLEAR');
+    stateTimer = LEVEL_CLEAR_PAUSE_MS;
+
+    const cfg = activeLevelConfig;
+    const savedMoves = Math.max(0, parMoves - movesUsed);
+    bonusPoints = Math.round((LEVEL_BONUS_BASE + savedMoves * BONUS_PER_MOVE) * flowMultiplier);
+    totalScore += bonusPoints;
+
+    console.log('[LEVEL_CLEAR]', { level: currentLevel, movesUsed: movesUsed, parMoves: parMoves, bonusPoints: bonusPoints, totalScore: totalScore });
+
+    overloadMode = (movesUsed <= parMoves) &&
+                   (timeElapsedInLevel < cfg.timeLimitMs * FLOW_TIME_RATIO);
+    flowMultiplier = overloadMode ? FLOW_MULTIPLIER_OVERLOAD : FLOW_MULTIPLIER_BASE;
+  }
+
+  function failLevel(reason) {
+    if (gameState !== 'PLAYING') return;
+    failReason = reason;
+    overloadMode = false;
+    flowMultiplier = FLOW_MULTIPLIER_BASE;
+    setState('GAME_OVER');
+    playSfx('level_fail');
+    refreshAd('GAME_OVER');
+    console.log('[LEVEL_FAIL]', { level: currentLevel, reason: reason, movesUsed: movesUsed, timeElapsedMs: Math.round(timeElapsedInLevel) });
+  }
+
+  function advanceToNextLevel() {
+    loadLevel(currentLevel + 1);
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 7C · SISTEMAS DE JUICINESS
+     ------------------------------------------------------------ */
+
+  function spawnEjectBurst(cx, cy, color) {
+    for (let i = 0; i < EJECT_PARTICLE_COUNT; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = EJECT_PARTICLE_MIN_SPEED +
+                    Math.random() * (EJECT_PARTICLE_MAX_SPEED - EJECT_PARTICLE_MIN_SPEED);
+      particles.push({
+        kind: 'square',
+        x: cx, y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        size: EJECT_PARTICLE_SIZE,
+        color: color,
+        life: EJECT_PARTICLE_LIFE_MS,
+        maxLife: EJECT_PARTICLE_LIFE_MS
+      });
+    }
+  }
+
+  function spawnBombExplosion(cx, cy) {
+    for (let i = 0; i < BOMB_PARTICLE_COUNT; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 80 + Math.random() * 190;
+      particles.push({
+        kind: 'square',
+        x: cx, y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        size: 4 + Math.random() * 2,
+        color: (i % 2 === 0) ? BOMB_COLOR : COLORS.yellow,
+        life: 450,
+        maxLife: 450
+      });
+    }
+  }
+
+  function spawnShipBurst(cx, cy) {
+    for (let i = 0; i < SHIP_PARTICLE_COUNT; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 70 + Math.random() * 190;
+      particles.push({
+        kind: 'square',
+        x: cx, y: cy,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        size: 3 + Math.random() * 2,
+        color: (i % 2 === 0) ? COLORS.cyan : COLORS.white,
+        life: SHIP_PARTICLE_LIFE_MS,
+        maxLife: SHIP_PARTICLE_LIFE_MS
+      });
+    }
+    particles.push({
+      kind: 'ring',
+      x: cx, y: cy,
+      fromRadius: SHOCKWAVE_RADIUS_MIN,
+      toRadius: SHOCKWAVE_RADIUS_MAX,
+      color: COLORS.cyan,
+      life: SHOCKWAVE_DURATION_MS,
+      maxLife: SHOCKWAVE_DURATION_MS
+    });
+  }
+
+  function updateParticles(dt) {
+    const dtSeconds = dt / 1000;
+    for (let i = particles.length - 1; i >= 0; i--) {
+      const p = particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        particles.splice(i, 1);
+        continue;
+      }
+      if (p.kind === 'square') {
+        if (p.gravity) p.vy += p.gravity * dtSeconds;
+        p.x += p.vx * dtSeconds;
+        p.y += p.vy * dtSeconds;
+      }
+    }
+  }
+
+  function updateVictoryConfetti(dt) {
+    victoryConfettiAcc += dt;
+    if (victoryConfettiAcc < CONFETTI_INTERVAL_MS) return;
+    victoryConfettiAcc = 0;
+    if (particles.length >= CONFETTI_MAX_ALIVE) return;
+    const palette = [COLORS.candyPink, COLORS.cyan, COLORS.yellow, COLORS.white];
+    for (let i = 0; i < CONFETTI_PER_SPAWN; i++) {
+      particles.push({
+        kind: 'square',
+        x: Math.random() * LOGICAL_WIDTH,
+        y: -8,
+        vx: (Math.random() - 0.5) * 60,
+        vy: 40 + Math.random() * 70,
+        gravity: 30 + Math.random() * 60,
+        size: 3 + Math.random() * 3,
+        color: palette[Math.floor(Math.random() * palette.length)],
+        life: 3400, maxLife: 3400
+      });
+    }
+  }
+
+  function updateCellPulses(dt) {
+    for (const [key, pulse] of cellPulses) {
+      pulse.elapsed += dt;
+      if (pulse.elapsed >= CELL_PULSE_MS) cellPulses.delete(key);
+    }
+  }
+
+  function addBlockerFlash(row, col) {
+    blockerFlashes.push({ row: row, col: col, elapsed: 0 });
+  }
+
+  function updateBlockerFlashes(dt) {
+    for (let i = blockerFlashes.length - 1; i >= 0; i--) {
+      blockerFlashes[i].elapsed += dt;
+      if (blockerFlashes[i].elapsed >= BLOCK_FLASH_MS) blockerFlashes.splice(i, 1);
+    }
+  }
+
+  function addImpactLine(x1, y1, x2, y2) {
+    impactLines.push({ x1: x1, y1: y1, x2: x2, y2: y2, elapsed: 0 });
+  }
+
+  function updateImpactLines(dt) {
+    for (let i = impactLines.length - 1; i >= 0; i--) {
+      impactLines[i].elapsed += dt;
+      if (impactLines[i].elapsed >= IMPACT_LINE_MS) impactLines.splice(i, 1);
+    }
+  }
+
+  function addScreenShake(magnitude, duration) {
+    screenShake = { elapsed: 0, duration: duration, magnitude: magnitude };
+  }
+
+  function updateScreenShake(dt) {
+    if (screenShake === null) return;
+    screenShake.elapsed += dt;
+    if (screenShake.elapsed >= screenShake.duration) screenShake = null;
+  }
+
+  function currentShakeOffsetX() {
+    if (screenShake === null) return 0;
+    const t = screenShake.elapsed / screenShake.duration;
+    return screenShake.magnitude *
+           Math.sin(t * Math.PI * SHAKE_CYCLES) *
+           (1 - t);
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 7D · AUDIO HÍBRIDO + MEZCLA PRO + NUEVOS SFX SPRINT 6
+     ------------------------------------------------------------ */
+
+  function initAudio() {
+    try {
+      if (audioCtx === null) {
+        const AudioContextClass = window.AudioContext || window.webkitAudioContext;
+        if (AudioContextClass) {
+          audioCtx = new AudioContextClass();
+          sfxMasterGain = audioCtx.createGain();
+          sfxMasterGain.gain.value = SFX_MASTER_VOLUME;
+          if (typeof audioCtx.createDynamicsCompressor === 'function') {
+            sfxCompressor = audioCtx.createDynamicsCompressor();
+            sfxCompressor.threshold.value = COMPRESSOR_THRESHOLD_DB;
+            sfxCompressor.knee.value      = COMPRESSOR_KNEE_DB;
+            sfxCompressor.ratio.value     = COMPRESSOR_RATIO;
+            sfxCompressor.attack.value    = COMPRESSOR_ATTACK_S;
+            sfxCompressor.release.value   = COMPRESSOR_RELEASE_S;
+            sfxMasterGain.connect(sfxCompressor);
+            sfxCompressor.connect(audioCtx.destination);
+          } else {
+            sfxMasterGain.connect(audioCtx.destination);
+          }
+        }
+      }
+      if (audioCtx !== null && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(function () {});
+      }
+    } catch (err) {
+      console.warn('[SPRINT 4] Web Audio API no disponible:', err);
+    }
+
+    if (bgMusic !== null) {
+      bgMusic.volume = MUSIC_VOLUME;
+      bgMusic.muted = audioMuted;
+      const playPromise = bgMusic.play();
+      if (playPromise !== undefined && typeof playPromise.catch === 'function') {
+        playPromise.catch(function () {});
+      }
+    }
+  }
+
+  function toggleMute() {
+    audioMuted = !audioMuted;
+    if (bgMusic !== null) bgMusic.muted = audioMuted;
+  }
+
+  function playSfx(sfxName) {
+    console.log('[SFX_TRIGGER]', sfxName);
+    if (audioCtx === null || sfxMasterGain === null || audioMuted) return;
+    if (audioCtx.state !== 'running') return;
+    const t = audioCtx.currentTime;
+    let duckMs = 0;
+    if (sfxName === 'tap_slide')         { sfxTapSlide(t);    duckMs = SFX_DUCK_MS.tap_slide; }
+    else if (sfxName === 'blocked_thud') { sfxBlockedThud(t); duckMs = SFX_DUCK_MS.blocked_thud; }
+    else if (sfxName === 'rotate_click') { sfxRotateClick(t); duckMs = SFX_DUCK_MS.rotate_click; }
+    else if (sfxName === 'ship_escape')  { sfxShipEscape(t);  duckMs = SFX_DUCK_MS.ship_escape; }
+    else if (sfxName === 'level_fail')   { sfxLevelFail(t);   duckMs = SFX_DUCK_MS.level_fail; }
+    else if (sfxName === 'shield_crack') { sfxShieldCrack(t); duckMs = SFX_DUCK_MS.shield_crack; }
+    else if (sfxName === 'portal_warp')  { sfxPortalWarp(t);  duckMs = SFX_DUCK_MS.portal_warp; }
+    if (duckMs > 0) {
+      duckMusic(duckMs);
+    }
+  }
+
+  function duckMusic(durationMs) {
+    duckRemainingMs = Math.max(duckRemainingMs, durationMs);
+  }
+
+  function updateMusicDucking(deltaTimeMs) {
+    if (bgMusic === null) return;
+    if (audioMuted) {
+      duckRemainingMs = Math.max(0, duckRemainingMs - deltaTimeMs);
+      if (duckRemainingMs === 0) duckRecoveryMs = DUCK_RELEASE_MS;
+      return;
+    }
+    if (duckRemainingMs > 0) {
+      duckRemainingMs = Math.max(0, duckRemainingMs - deltaTimeMs);
+      const k = 1 - Math.pow(0.002, deltaTimeMs / 140);
+      bgMusic.volume += (DUCK_TARGET_VOLUME - bgMusic.volume) * k;
+      if (duckRemainingMs === 0) {
+        duckRecoveryFromVol = bgMusic.volume;
+        duckRecoveryMs = 0;
+      }
+    } else if (duckRecoveryMs < DUCK_RELEASE_MS) {
+      duckRecoveryMs = Math.min(DUCK_RELEASE_MS, duckRecoveryMs + deltaTimeMs);
+      const t = duckRecoveryMs / DUCK_RELEASE_MS;
+      bgMusic.volume = duckRecoveryFromVol + (MUSIC_VOLUME - duckRecoveryFromVol) * t;
+    } else if (bgMusic.volume !== MUSIC_VOLUME) {
+      bgMusic.volume = MUSIC_VOLUME;
+    }
+  }
+
+  function createNoiseBuffer(durationSeconds) {
+    const length = Math.max(1, Math.floor(audioCtx.sampleRate * durationSeconds));
+    const buffer = audioCtx.createBuffer(1, length, audioCtx.sampleRate);
+    const data = buffer.getChannelData(0);
+    for (let i = 0; i < length; i++) data[i] = Math.random() * 2 - 1;
+    return buffer;
+  }
+
+  function sfxTapSlide(t) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(320, t);
+    osc.frequency.exponentialRampToValueAtTime(680, t + 0.120);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.30, t + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.120);
+    osc.connect(gain); gain.connect(sfxMasterGain);
+    osc.start(t); osc.stop(t + 0.130);
+  }
+
+  function sfxBlockedThud(t) {
+    const osc = audioCtx.createOscillator();
+    const filter = audioCtx.createBiquadFilter();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(140, t);
+    osc.frequency.exponentialRampToValueAtTime(55, t + 0.150);
+    filter.type = 'lowpass';
+    filter.frequency.value = 240;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.50, t + 0.012);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.150);
+    osc.connect(filter); filter.connect(gain); gain.connect(sfxMasterGain);
+    osc.start(t); osc.stop(t + 0.160);
+  }
+
+  function sfxRotateClick(t) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'square';
+    osc.frequency.setValueAtTime(900, t);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.16, t + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.060);
+    osc.connect(gain); gain.connect(sfxMasterGain);
+    osc.start(t); osc.stop(t + 0.070);
+  }
+
+  function sfxShipEscape(t) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, t);
+    osc.frequency.exponentialRampToValueAtTime(1100, t + 0.800);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.22, t + 0.050);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.800);
+    osc.connect(gain); gain.connect(sfxMasterGain);
+    osc.start(t); osc.stop(t + 0.810);
+
+    const noise = audioCtx.createBufferSource();
+    noise.buffer = createNoiseBuffer(0.8);
+    const bandpass = audioCtx.createBiquadFilter();
+    bandpass.type = 'bandpass';
+    bandpass.Q.value = 1.2;
+    bandpass.frequency.setValueAtTime(220, t);
+    bandpass.frequency.exponentialRampToValueAtTime(1100, t + 0.800);
+    const noiseGain = audioCtx.createGain();
+    noiseGain.gain.setValueAtTime(0.0001, t);
+    noiseGain.gain.exponentialRampToValueAtTime(0.18, t + 0.080);
+    noiseGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.800);
+    noise.connect(bandpass); bandpass.connect(noiseGain); noiseGain.connect(sfxMasterGain);
+    noise.start(t); noise.stop(t + 0.810);
+  }
+
+  function sfxLevelFail(t) {
+    const osc = audioCtx.createOscillator();
+    const filter = audioCtx.createBiquadFilter();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(300, t);
+    osc.frequency.exponentialRampToValueAtTime(110, t + 0.500);
+    filter.type = 'lowpass';
+    filter.frequency.value = 900;
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.32, t + 0.020);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.500);
+    osc.connect(filter); filter.connect(gain); gain.connect(sfxMasterGain);
+    osc.start(t); osc.stop(t + 0.510);
+  }
+
+  // Sprint 6 SFX A: shield_crack (barrido descendente 1200 Hz -> 420 Hz, 110 ms)
+  function sfxShieldCrack(t) {
+    const osc = audioCtx.createOscillator();
+    const gain = audioCtx.createGain();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(1200, t);
+    osc.frequency.exponentialRampToValueAtTime(420, t + 0.110);
+    gain.gain.setValueAtTime(0.0001, t);
+    gain.gain.exponentialRampToValueAtTime(0.34, t + 0.010);
+    gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.110);
+    osc.connect(gain); gain.connect(sfxMasterGain);
+    osc.start(t); osc.stop(t + 0.120);
+  }
+
+  // Sprint 6 SFX B: portal_warp (modulación FM rápida 280 -> 950 -> 400 Hz, 180 ms)
+  function sfxPortalWarp(t) {
+    const carrier = audioCtx.createOscillator();
+    const mod = audioCtx.createOscillator();
+    const modGain = audioCtx.createGain();
+    const masterGain = audioCtx.createGain();
+
+    carrier.type = 'sine';
+    carrier.frequency.setValueAtTime(280, t);
+    carrier.frequency.exponentialRampToValueAtTime(950, t + 0.090);
+    carrier.frequency.exponentialRampToValueAtTime(400, t + 0.180);
+
+    mod.type = 'triangle';
+    mod.frequency.setValueAtTime(85, t);
+    modGain.gain.setValueAtTime(140, t);
+
+    masterGain.gain.setValueAtTime(0.0001, t);
+    masterGain.gain.exponentialRampToValueAtTime(0.32, t + 0.018);
+    masterGain.gain.exponentialRampToValueAtTime(0.0001, t + 0.180);
+
+    mod.connect(modGain);
+    modGain.connect(carrier.frequency);
+    carrier.connect(masterGain);
+    masterGain.connect(sfxMasterGain);
+
+    mod.start(t);
+    carrier.start(t);
+    mod.stop(t + 0.190);
+    carrier.stop(t + 0.190);
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 7E · MÁQUINA DE ESTADOS: ACCIONES DE UI
+     ------------------------------------------------------------ */
+
+  function startGame() {
+    initAudio();
+    totalScore = 0;
+    overloadMode = false;
+    flowMultiplier = FLOW_MULTIPLIER_BASE;
+    clearProceduralLevels();
+    loadLevel(START_LEVEL);
+  }
+
+  function retryLevel() {
+    refreshAd('RETRY_LEVEL');
+    loadLevel(currentLevel);
+  }
+
+  function restartCampaign() {
+    totalScore = 0;
+    overloadMode = false;
+    flowMultiplier = FLOW_MULTIPLIER_BASE;
+    clearProceduralLevels();
+    loadLevel(START_LEVEL);
+  }
+
+  function activateTacticalScanner() {
+    const now = performance.now();
+    if (now - lastScannerPress < SCANNER_BUTTON_DEBOUNCE_MS) return;
+    lastScannerPress = now;
+    scannerButtonUntil = now + SCANNER_BUTTON_MS;
+    refreshAd('SCANNER_10S');
+  }
+
+  function activeUiButtons() {
+    if (gameState === 'START_SCREEN') return [UI_BUTTONS.start];
+    if (gameState === 'GAME_OVER')    return [UI_BUTTONS.retry];
+    if (gameState === 'VICTORY')      return [UI_BUTTONS.playAgain];
+    if (gameState === 'PLAYING')      return [UI_BUTTONS.hudRestart, UI_BUTTONS.hudMute, UI_BUTTONS.hudScanner];
+    return [];
+  }
+
+  function uiButtonAt(x, y) {
+    const buttons = activeUiButtons();
+    for (let i = 0; i < buttons.length; i++) {
+      const b = buttons[i];
+      if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) return b.action;
+    }
+    return null;
+  }
+
+  function dispatchUiAction(action) {
+    if (action === 'START') {
+      if (gameState === 'START_SCREEN') startGame();
+    } else if (action === 'RETRY') {
+      if (gameState === 'GAME_OVER') retryLevel();
+    } else if (action === 'PLAY_AGAIN') {
+      if (gameState === 'VICTORY') restartCampaign();
+    } else if (action === 'HUD_RESTART') {
+      if (gameState === 'PLAYING') restartLevel();
+    } else if (action === 'HUD_MUTE') {
+      toggleMute();
+    } else if (action === 'HUD_SCANNER') {
+      if (gameState === 'PLAYING') activateTacticalScanner();
+    }
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 8 · SISTEMA DE INPUT HÍBRIDO
+     ------------------------------------------------------------ */
+
+  function screenToLogical(clientX, clientY) {
+    return {
+      x: (clientX - view.offsetX) / view.scaleFactor,
+      y: (clientY - view.offsetY) / view.scaleFactor
+    };
+  }
+
+  function cellAtLogical(x, y) {
+    const localX = x - gridOriginX;
+    const localY = y - gridOriginY;
+    if (localX < 0 || localY < 0 || localX >= GRID_SIZE || localY >= GRID_SIZE) return null;
+    const col = Math.floor(localX / CELL_STRIDE);
+    const row = Math.floor(localY / CELL_STRIDE);
+    if (row >= GRID_ROWS || col >= GRID_COLS) return null;
+    const cellX = localX - col * CELL_STRIDE;
+    const cellY = localY - row * CELL_STRIDE;
+    if (cellX > CELL_SIZE || cellY > CELL_SIZE) return null;
+    return { row: row, col: col };
+  }
+
+  function initInput() {
+    window.addEventListener('pointerdown', function (e) {
+      if (inputState.pointer.down) return;
+      const p = screenToLogical(e.clientX, e.clientY);
+      inputState.pointer.down = true;
+      inputState.pointer.id = e.pointerId;
+      inputState.pointer.startWallTime = performance.now();
+      inputState.pointer.startX = p.x;
+      inputState.pointer.startY = p.y;
+      inputState.pointer.currentX = p.x;
+      inputState.pointer.currentY = p.y;
+      inputState.deviceType = 'pointer';
+
+      const uiAction = uiButtonAt(p.x, p.y);
+      inputState.pointer.pressedUiButton = uiAction;
+      if (uiAction !== null) {
+        inputState.pointer.startCell = null;
+        inputState.pointer.pressOnEmpty = false;
+        return;
+      }
+
+      const cell = (grid.length > 0) ? cellAtLogical(p.x, p.y) : null;
+      inputState.pointer.startCell = cell;
+      inputState.pointer.pressOnEmpty = (cell === null) || (grid[cell.row][cell.col] === null);
+    });
+
+    window.addEventListener('pointermove', function (e) {
+      const p = screenToLogical(e.clientX, e.clientY);
+      inputState.hoverCell = (grid.length > 0) ? cellAtLogical(p.x, p.y) : null;
+      if (inputState.pointer.down && e.pointerId === inputState.pointer.id) {
+        inputState.pointer.currentX = p.x;
+        inputState.pointer.currentY = p.y;
+      }
+      canvas.style.cursor = (uiButtonAt(p.x, p.y) !== null) ? 'pointer' : 'default';
+    });
+
+    window.addEventListener('pointerup', function (e) {
+      if (!inputState.pointer.down || e.pointerId !== inputState.pointer.id) return;
+      const ptr = inputState.pointer;
+
+      if (ptr.pressedUiButton !== null) {
+        const p = screenToLogical(e.clientX, e.clientY);
+        if (uiButtonAt(p.x, p.y) === ptr.pressedUiButton) {
+          inputState.commandQueue.push({ type: 'UI_ACTION', action: ptr.pressedUiButton });
+        }
+        ptr.down = false; ptr.id = null; ptr.startCell = null; ptr.pressedUiButton = null;
+        return;
+      }
+
+      const durationMs = performance.now() - ptr.startWallTime;
+      const displacement = Math.hypot(ptr.currentX - ptr.startX, ptr.currentY - ptr.startY);
+      if (durationMs < TAP_MAX_DURATION && displacement < TAP_MAX_DISPLACEMENT && ptr.startCell !== null) {
+        inputState.commandQueue.push({
+          type: 'ACTIVATE',
+          row: ptr.startCell.row, col: ptr.startCell.col,
+          deviceType: 'pointer', keyOrGesture: 'tap'
+        });
+      }
+      ptr.down = false;
+      ptr.id = null;
+      ptr.startCell = null;
+    });
+
+    window.addEventListener('pointercancel', function (e) {
+      if (e.pointerId !== inputState.pointer.id) return;
+      inputState.pointer.down = false;
+      inputState.pointer.id = null;
+      inputState.pointer.startCell = null;
+      inputState.pointer.pressedUiButton = null;
+    });
+
+    const KEY_MAP = {
+      ArrowUp: 'up', KeyW: 'up',
+      ArrowDown: 'down', KeyS: 'down',
+      ArrowLeft: 'left', KeyA: 'left',
+      ArrowRight: 'right', KeyD: 'right',
+      Space: 'action', Enter: 'action', NumpadEnter: 'action',
+      ShiftLeft: 'scanner', ShiftRight: 'scanner', Tab: 'scanner'
+    };
+
+    window.addEventListener('keydown', function (e) {
+      if (e.code === 'KeyR') {
+        e.preventDefault();
+        if (!e.repeat) inputState.commandQueue.push({ type: 'RESTART' });
+        return;
+      }
+      const action = KEY_MAP[e.code];
+      if (!action) return;
+      e.preventDefault();
+      inputState.deviceType = 'keyboard';
+      inputState.keys[action] = true;
+      if (e.repeat) return;
+      if (action === 'up')    inputState.commandQueue.push({ type: 'MOVE_CURSOR', dr: -1, dc: 0 });
+      if (action === 'down')  inputState.commandQueue.push({ type: 'MOVE_CURSOR', dr: 1, dc: 0 });
+      if (action === 'left')  inputState.commandQueue.push({ type: 'MOVE_CURSOR', dr: 0, dc: -1 });
+      if (action === 'right') inputState.commandQueue.push({ type: 'MOVE_CURSOR', dr: 0, dc: 1 });
+      if (action === 'action') {
+        inputState.commandQueue.push({
+          type: 'ACTIVATE',
+          row: cursor.row, col: cursor.col,
+          deviceType: 'keyboard',
+          keyOrGesture: (e.code === 'Space') ? 'Space' : 'Enter'
+        });
+      }
+    });
+
+    window.addEventListener('keyup', function (e) {
+      const action = KEY_MAP[e.code];
+      if (action) inputState.keys[action] = false;
+    });
+
+    window.addEventListener('blur', function () {
+      inputState.keys = { up: false, down: false, left: false, right: false, action: false, scanner: false };
+    });
+  }
+
+  function processInputCommands() {
+    while (inputState.commandQueue.length > 0) {
+      const cmd = inputState.commandQueue.shift();
+
+      if (cmd.type === 'UI_ACTION') {
+        dispatchUiAction(cmd.action);
+        continue;
+      }
+
+      if (cmd.type === 'ACTIVATE' && cmd.deviceType === 'keyboard') {
+        if (gameState === 'START_SCREEN') { dispatchUiAction('START'); continue; }
+        if (gameState === 'GAME_OVER')    { dispatchUiAction('RETRY'); continue; }
+        if (gameState === 'VICTORY')      { dispatchUiAction('PLAY_AGAIN'); continue; }
+      }
+      if (cmd.type === 'RESTART' && gameState === 'GAME_OVER') {
+        dispatchUiAction('RETRY');
+        continue;
+      }
+
+      if (gameState !== 'PLAYING') continue;
+      if (cmd.type === 'MOVE_CURSOR') {
+        cursor.row = clamp(cursor.row + cmd.dr, 0, GRID_ROWS - 1);
+        cursor.col = clamp(cursor.col + cmd.dc, 0, GRID_COLS - 1);
+      } else if (cmd.type === 'ACTIVATE') {
+        activateCell(cmd.row, cmd.col, cmd.deviceType, cmd.keyOrGesture);
+      } else if (cmd.type === 'RESTART') {
+        restartLevel();
+      }
+    }
+  }
+
+  function updateScannerState() {
+    const timedActive = scannerButtonUntil > performance.now();
+    const ptr = inputState.pointer;
+    const pointerScanner = ptr.down && ptr.pressOnEmpty && (performance.now() - ptr.startWallTime >= LONG_PRESS_MS);
+    inputState.scannerActive = (gameState === 'PLAYING') &&
+                               (inputState.keys.scanner || pointerScanner || timedActive);
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 9 · RENDERIZADO (INCLUYE LAS 4 MECÁNICAS SPRINT 6)
+     ------------------------------------------------------------ */
+
+  function clamp(v, min, max) { return Math.min(max, Math.max(min, v)); }
+  function easeOutQuad(t) { return 1 - (1 - t) * (1 - t); }
+  function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+  function shortestAngleDelta(from, to) { return ((to - from + 540) % 360) - 180; }
+
+  function seededRandom(seed) {
+    let s = seed >>> 0;
+    return function () {
+      s = (s * 1664525 + 1013904223) >>> 0;
+      return s / 4294967296;
+    };
+  }
+
+  function traceRoundedRect(x, y, width, height, radius) {
+    ctx.beginPath();
+    if (typeof ctx.roundRect === 'function') {
+      ctx.roundRect(x, y, width, height, radius);
+    } else {
+      ctx.moveTo(x + radius, y);
+      ctx.arcTo(x + width, y, x + width, y + height, radius);
+      ctx.arcTo(x + width, y + height, x, y + height, radius);
+      ctx.arcTo(x, y + height, x, y, radius);
+      ctx.arcTo(x, y, x + width, y, radius);
+      ctx.closePath();
+    }
+  }
+
+  function traceArrowPath(scale) {
+    ctx.beginPath();
+    ctx.moveTo(0, -15 * scale);
+    ctx.lineTo(11 * scale, -1 * scale);
+    ctx.lineTo(4.5 * scale, -1 * scale);
+    ctx.lineTo(4.5 * scale, 13 * scale);
+    ctx.lineTo(-4.5 * scale, 13 * scale);
+    ctx.lineTo(-4.5 * scale, -1 * scale);
+    ctx.lineTo(-11 * scale, -1 * scale);
+    ctx.closePath();
+  }
+
+  function drawBackground() {
+    ctx.fillStyle = COLORS.space;
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    if (nebulaGradient === null) {
+      nebulaGradient = ctx.createRadialGradient(
+        LOGICAL_WIDTH / 2, 240, 40,
+        LOGICAL_WIDTH / 2, 240, 330
+      );
+      nebulaGradient.addColorStop(0,    COLORS.nebula);
+      nebulaGradient.addColorStop(0.55, 'rgba(23, 18, 43, 0.35)');
+      nebulaGradient.addColorStop(1,    'rgba(23, 18, 43, 0)');
+    }
+    ctx.fillStyle = nebulaGradient;
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    drawStarField();
+  }
+
+  function drawHud() {
+    const cfg = activeLevelConfig;
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.02)';
+    ctx.fillRect(0, HUD_ZONE.y, LOGICAL_WIDTH, HUD_ZONE.height);
+
+    ctx.save();
+    ctx.textBaseline = 'middle';
+
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 11px "Courier New", monospace';
+    ctx.fillStyle = COLORS.white;
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 6;
+    ctx.fillText('NIVEL ' + currentLevel, 10, 18);
+
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 15px "Courier New", monospace';
+    ctx.fillStyle = COLORS.cyan;
+    ctx.shadowColor = COLORS.cyan;
+    ctx.fillText('MOVES: ' + movesUsed, LOGICAL_WIDTH / 2, 18);
+
+    ctx.textAlign = 'left';
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = COLORS.candyPink;
+    ctx.shadowColor = COLORS.candyPink;
+    ctx.shadowBlur = 5;
+    ctx.fillText('PUNTOS: ' + totalScore, 10, 38);
+
+    ctx.textAlign = 'center';
+    ctx.font = 'bold 12px "Courier New", monospace';
+    const timeLow = levelTimer < 10000;
+    ctx.fillStyle = timeLow ? RAY_BLOCKED_COLOR : COLORS.yellow;
+    ctx.shadowColor = timeLow ? RAY_BLOCKED_COLOR : COLORS.yellow;
+    ctx.globalAlpha = timeLow ? 0.65 + 0.35 * Math.sin(elapsedTime * 0.012) : 1;
+    ctx.fillText('TIME: ' + (levelTimer / 1000).toFixed(1) + 's', LOGICAL_WIDTH / 2, 38);
+    ctx.globalAlpha = 1;
+
+    ctx.shadowBlur = 0;
+    ctx.textAlign = 'left';
+    ctx.font = '8px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.75)';
+    ctx.fillText(cfg.hudLabel, 10, 67);
+
+    if (overloadMode) {
+      ctx.textAlign = 'right';
+      ctx.font = 'bold 9px "Courier New", monospace';
+      ctx.fillStyle = COLORS.candyPink;
+      ctx.shadowColor = COLORS.candyPink;
+      ctx.shadowBlur = 6;
+      ctx.globalAlpha = 0.55 + 0.45 * Math.sin(elapsedTime * 0.008);
+      ctx.fillText('SOBRECARGA x' + FLOW_MULTIPLIER_OVERLOAD, LOGICAL_WIDTH - 10, 67);
+      ctx.globalAlpha = 1;
+      ctx.shadowBlur = 0;
+    }
+    ctx.restore();
+
+    drawHudButtons();
+
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.28)';
+    ctx.shadowColor = 'rgba(0, 240, 255, 0.6)';
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(0, HUD_ZONE.y + HUD_ZONE.height);
+    ctx.lineTo(LOGICAL_WIDTH, HUD_ZONE.y + HUD_ZONE.height);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  function scannerButtonLabel() {
+    if (!inputState.scannerActive) return 'ESCÁNER 10s';
+    const remainingMs = scannerButtonUntil - performance.now();
+    if (remainingMs > 0) return 'ESCÁNER ' + Math.ceil(remainingMs / 1000) + 's';
+    return 'ESCÁNER ON';
+  }
+
+  function drawHudButtons() {
+    drawUiButton(UI_BUTTONS.hudRestart, {
+      color: COLORS.cyan, font: 'bold 20px "Courier New", monospace',
+      label: '↻', radius: 10, glow: 8
+    });
+    drawUiButton(UI_BUTTONS.hudMute, {
+      color: audioMuted ? RAY_BLOCKED_COLOR : COLORS.cyan,
+      font: 'bold 17px "Courier New", monospace',
+      label: '♪', radius: 10, glow: audioMuted ? 4 : 8,
+      slash: audioMuted
+    });
+    const scannerOn = inputState.scannerActive;
+    drawUiButton(UI_BUTTONS.hudScanner, {
+      color: COLORS.cyan,
+      font: 'bold 9px "Courier New", monospace',
+      label: scannerButtonLabel(), radius: 7,
+      glow: scannerOn ? 14 : 6,
+      fill: scannerOn ? 'rgba(0, 240, 255, 0.18)' : 'rgba(255, 255, 255, 0.06)'
+    });
+  }
+
+  function drawGridCells() {
+    ctx.fillStyle = CELL_FILL;
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const cell = getCellRect(row, col);
+        const pulse = cellPulses.get(row + ',' + col);
+        if (pulse !== undefined) {
+          const t = Math.min(1, pulse.elapsed / CELL_PULSE_MS);
+          const scale = 1 + CELL_PULSE_SCALE_DELTA * Math.sin(Math.PI * t);
+          const cx = cell.x + CELL_SIZE / 2;
+          const cy = cell.y + CELL_SIZE / 2;
+          ctx.save();
+          ctx.translate(cx, cy);
+          ctx.scale(scale, scale);
+          ctx.translate(-cx, -cy);
+          traceRoundedRect(cell.x, cell.y, cell.width, cell.height, CELL_RADIUS);
+          ctx.fill();
+          ctx.restore();
+        } else {
+          traceRoundedRect(cell.x, cell.y, cell.width, cell.height, CELL_RADIUS);
+          ctx.fill();
+        }
+      }
+    }
+  }
+
+  function drawScannerOverlay() {
+    if (!inputState.scannerActive) return;
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const e = grid[row][col];
+        if (e === null) continue;
+        let clearDir = null;
+        if (e.type === 'STANDARD' || e.type === 'ROTATOR' || e.type === 'SHIELDED' || e.type === 'VOLATILE_BOMB') {
+          if (raycast(e.row, e.col, e.angle).isClear) clearDir = e.angle;
+        } else if (e.type === 'LINKED_PAIR') {
+          const members = findLinkedPairMembers(e.pairId);
+          const allClear = members.every(function (m) { return raycast(m.row, m.col, m.angle).isClear; });
+          if (allClear) clearDir = e.angle;
+        } else if (e.type === 'SHIP') {
+          clearDir = SHIP_ESCAPE_SCAN_ORDER.find(function (d) { return raycast(e.row, e.col, d).isClear; });
+          if (clearDir === undefined) clearDir = null;
+        }
+        if (clearDir === null) continue;
+        drawScannerBeam(clearDir, e.visualX, e.visualY);
+        const rect = getCellRect(e.row, e.col);
+        ctx.fillStyle = SCANNER_CELL_COLOR;
+        traceRoundedRect(rect.x, rect.y, rect.width, rect.height, CELL_RADIUS);
+        ctx.fill();
+        ctx.save();
+        ctx.strokeStyle = 'rgba(0, 240, 255, ' + (0.70 + 0.30 * Math.sin(elapsedTime * 0.006)).toFixed(3) + ')';
+        ctx.shadowColor = COLORS.cyan;
+        ctx.shadowBlur = 10;
+        ctx.lineWidth = 2.5;
+        traceRoundedRect(rect.x - 3, rect.y - 3, rect.width + 6, rect.height + 6, CELL_RADIUS + 3);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+  }
+
+  function drawScannerBeam(dirAngle, cx, cy) {
+    const dir = dirVector(dirAngle);
+    let endX = cx, endY = cy;
+    if (dir.x === 1)       endX = gridOriginX + GRID_SIZE + 16;
+    else if (dir.x === -1) endX = gridOriginX - 16;
+    else if (dir.y === 1)  endY = Math.min(gridBottomY + 16, SAFE_ZONE.y);
+    else                   endY = gridOriginY - 16;
+    ctx.save();
+    ctx.strokeStyle = SCANNER_BEAM_COLOR;
+    ctx.lineWidth = CELL_SIZE * 0.66;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(endX, endY);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // -------- Dispatcher de entidades --------
+  function drawEntities() {
+    // 1) Dibujar primero los portales WORMHOLE como capa base pasiva
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const e = grid[row][col];
+        if (e !== null && e.type === 'WORMHOLE') drawWormhole(e);
+      }
+    }
+
+    // 2) Líneas energéticas punteadas conectando pares LINKED_PAIR en la matriz
+    drawLinkedPairTethers();
+
+    // 3) Resto de entidades en la matriz
+    for (let row = 0; row < GRID_ROWS; row++) {
+      for (let col = 0; col < GRID_COLS; col++) {
+        const e = grid[row][col];
+        if (e !== null && e.type !== 'WORMHOLE') drawEntity(e);
+      }
+    }
+
+    // 4) Entidades expulsadas volando fuera del canvas
+    for (const anim of animatingEntities) drawEntity(anim.entity);
+  }
+
+  // Línea energética punteada pulsante que une los dos módulos gemelos
+  function drawLinkedPairTethers() {
+    const pairs = new Map();
+    for (let r = 0; r < GRID_ROWS; r++) {
+      for (let c = 0; c < GRID_COLS; c++) {
+        const e = grid[r][c];
+        if (e !== null && e.type === 'LINKED_PAIR') {
+          if (!pairs.has(e.pairId)) pairs.set(e.pairId, []);
+          pairs.get(e.pairId).push(e);
+        }
+      }
+    }
+    if (pairs.size === 0) return;
+
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.lineDashOffset = -(elapsedTime * 0.03);
+    ctx.lineWidth = 2;
+
+    for (const [pairId, members] of pairs) {
+      if (members.length < 2) continue;
+      const color = LINKED_PAIR_COLORS[pairId] || LINKED_PAIR_COLORS[1];
+      const pulseAlpha = 0.55 + 0.45 * Math.sin(elapsedTime * 0.008);
+      ctx.globalAlpha = pulseAlpha;
+      ctx.strokeStyle = color;
+      ctx.shadowColor = color;
+      ctx.shadowBlur = 10;
+
+      const ax = members[0].visualX + (members[0].bounce ? members[0].bounce.offsetX : 0);
+      const ay = members[0].visualY + (members[0].bounce ? members[0].bounce.offsetY : 0);
+      const bx = members[1].visualX + (members[1].bounce ? members[1].bounce.offsetX : 0);
+      const by = members[1].visualY + (members[1].bounce ? members[1].bounce.offsetY : 0);
+
+      ctx.beginPath();
+      ctx.moveTo(ax, ay);
+      ctx.lineTo(bx, by);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawEntity(entity) {
+    const bx = entity.visualX + (entity.bounce !== null ? entity.bounce.offsetX : 0);
+    const by = entity.visualY + (entity.bounce !== null ? entity.bounce.offsetY : 0);
+    switch (entity.type) {
+      case 'SHIP':          drawStarCore(entity, bx, by); break;
+      case 'STANDARD':      drawStandardModule(entity, bx, by); break;
+      case 'ROTATOR':       drawRotatorModule(entity, bx, by); break;
+      case 'ASTEROID':      drawAsteroidModule(entity, bx, by); break;
+      case 'SHIELDED':      drawShieldedModule(entity, bx, by); break;
+      case 'LINKED_PAIR':   drawLinkedPairModule(entity, bx, by); break;
+      case 'VOLATILE_BOMB': drawVolatileBombModule(entity, bx, by); break;
+    }
+  }
+
+  function drawStarCore(entity, drawX, drawY) {
+    const bob = Math.sin(elapsedTime * PLAYER_BOB_SPEED) * PLAYER_BOB_AMPLITUDE;
+    ctx.save();
+    ctx.translate(drawX, drawY + bob);
+    ctx.rotate(entity.visualAngle * Math.PI / 180);
+    ctx.scale(entity.scale, entity.scale);
+
+    const half = PLAYER_SIZE / 2;
+    ctx.shadowColor = COLORS.cyan;
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.fillStyle = COLORS.cyan;
+    ctx.beginPath();
+    ctx.moveTo(0, -half);
+    ctx.lineTo(half * 0.86, half * 0.59);
+    ctx.lineTo(0, half * 0.23);
+    ctx.lineTo(-half * 0.86, half * 0.59);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.fillStyle = COLORS.white;
+    ctx.beginPath();
+    ctx.moveTo(0, -half * 0.55);
+    ctx.lineTo(half * 0.32, half * 0.30);
+    ctx.lineTo(0, half * 0.07);
+    ctx.lineTo(-half * 0.32, half * 0.30);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawStandardModule(entity, drawX, drawY) {
+    const isHorizontal = (entity.angle === 90 || entity.angle === 270);
+    const bodyColor = isHorizontal ? STANDARD_COLORS.horizontal : STANDARD_COLORS.vertical;
+    const k = MODULE_SIZE / 48;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+
+    ctx.shadowColor = bodyColor;
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.fillStyle = bodyColor;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.fill();
+
+    ctx.rotate(entity.visualAngle * Math.PI / 180);
+    ctx.scale(k, k);
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = COLORS.white;
+    traceArrowPath(1);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Visual A (Sprint 6): SHIELDED — Cuerpo estándar rodeado por doble borde
+  // energético cian (#00f0ff, lineWidth = 3) + hexágono interior semitransparente
+  function drawShieldedModule(entity, drawX, drawY) {
+    const isHorizontal = (entity.angle === 90 || entity.angle === 270);
+    const bodyColor = isHorizontal ? STANDARD_COLORS.horizontal : STANDARD_COLORS.vertical;
+    const k = MODULE_SIZE / 48;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+
+    // Cuerpo estándar base
+    ctx.shadowColor = bodyColor;
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.fillStyle = bodyColor;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.fill();
+
+    // Doble borde energético cian (#00f0ff, lineWidth = 3)
+    ctx.shadowColor = COLORS.cyan;
+    ctx.shadowBlur = 14;
+    ctx.strokeStyle = COLORS.cyan;
+    ctx.lineWidth = 3;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.stroke();
+
+    ctx.lineWidth = 1.5;
+    ctx.globalAlpha = 0.75;
+    traceRoundedRect(-MODULE_SIZE / 2 + 4, -MODULE_SIZE / 2 + 4, MODULE_SIZE - 8, MODULE_SIZE - 8, MODULE_RADIUS - 2);
+    ctx.stroke();
+
+    // Hexágono interior semitransparente de escudo
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.22)';
+    ctx.beginPath();
+    const hexR = MODULE_SIZE * 0.36;
+    for (let i = 0; i < 6; i++) {
+      const a = (Math.PI / 3) * i - Math.PI / 6;
+      const hx = Math.cos(a) * hexR;
+      const hy = Math.sin(a) * hexR;
+      if (i === 0) ctx.moveTo(hx, hy);
+      else ctx.lineTo(hx, hy);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    ctx.globalAlpha = 1;
+
+    // Flecha blanca direccional
+    ctx.rotate(entity.visualAngle * Math.PI / 180);
+    ctx.scale(k, k);
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = COLORS.white;
+    traceArrowPath(0.95);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Visual B (Sprint 6): LINKED_PAIR — Verde Esmeralda (#10b981) o Naranja Neón (#f97316)
+  function drawLinkedPairModule(entity, drawX, drawY) {
+    const bodyColor = LINKED_PAIR_COLORS[entity.pairId] || LINKED_PAIR_COLORS[1];
+    const k = MODULE_SIZE / 48;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+
+    ctx.shadowColor = bodyColor;
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.fillStyle = bodyColor;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.fill();
+
+    // Anillo conector central
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.65)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.arc(0, 0, MODULE_SIZE * 0.34, 0, Math.PI * 2);
+    ctx.stroke();
+
+    // Flecha blanca direccional
+    ctx.rotate(entity.visualAngle * Math.PI / 180);
+    ctx.scale(k, k);
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = COLORS.white;
+    traceArrowPath(0.95);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Visual C (Sprint 6): WORMHOLE — Dos vórtices circulares concéntricos
+  // girando en sentidos opuestos en Cian (#00f0ff) y Magenta (#ff007f) con shadowBlur = 14
+  function drawWormhole(entity) {
+    const rOuter = MODULE_SIZE * 0.42;
+    const rInner = MODULE_SIZE * 0.25;
+    const rotOuter = elapsedTime * 0.004;
+    const rotInner = -elapsedTime * 0.006;
+
+    ctx.save();
+    ctx.translate(entity.visualX, entity.visualY);
+
+    // Núcleo oscuro gravitacional
+    ctx.fillStyle = 'rgba(11, 9, 20, 0.85)';
+    ctx.beginPath();
+    ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Vórtice exterior Cian
+    ctx.save();
+    ctx.rotate(rotOuter);
+    ctx.strokeStyle = WORMHOLE_CYAN;
+    ctx.shadowColor = WORMHOLE_CYAN;
+    ctx.shadowBlur = 14;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([7, 5]);
+    ctx.beginPath();
+    ctx.arc(0, 0, rOuter, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Vórtice interior Magenta (sentido opuesto)
+    ctx.save();
+    ctx.rotate(rotInner);
+    ctx.strokeStyle = WORMHOLE_MAGENTA;
+    ctx.shadowColor = WORMHOLE_MAGENTA;
+    ctx.shadowBlur = 14;
+    ctx.lineWidth = 2.5;
+    ctx.setLineDash([5, 4]);
+    ctx.beginPath();
+    ctx.arc(0, 0, rInner, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    // Centro brillante
+    ctx.fillStyle = COLORS.white;
+    ctx.shadowColor = WORMHOLE_CYAN;
+    ctx.shadowBlur = 14;
+    ctx.beginPath();
+    ctx.arc(0, 0, 3, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  // Visual D (Sprint 6): VOLATILE_BOMB — Rojo Carmesí Neón (#ef4444) con pulso acelerado
+  // cuando countdown <= 2, flecha blanca y badge numérico grande en esquina inferior derecha.
+  function drawVolatileBombModule(entity, drawX, drawY) {
+    const k = MODULE_SIZE / 48;
+    const urgent = entity.countdown <= 2;
+    const pulse = urgent ? (1 + 0.06 * Math.sin(elapsedTime * 0.022)) : 1;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+    ctx.scale(pulse, pulse);
+
+    ctx.shadowColor = BOMB_COLOR;
+    ctx.shadowBlur = urgent ? 18 : NEON_BLUR;
+    ctx.fillStyle = BOMB_COLOR;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.fill();
+
+    // Borde de advertencia
+    ctx.strokeStyle = urgent ? COLORS.yellow : 'rgba(255, 255, 255, 0.5)';
+    ctx.lineWidth = urgent ? 2 : 1;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.stroke();
+
+    // Flecha blanca direccional
+    ctx.save();
+    ctx.rotate(entity.visualAngle * Math.PI / 180);
+    ctx.scale(k, k);
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = COLORS.white;
+    traceArrowPath(0.88);
+    ctx.fill();
+    ctx.restore();
+
+    // Badge numérico grande y legible en la esquina inferior derecha
+    const badgeSize = Math.max(15, Math.round(MODULE_SIZE * 0.36));
+    const bx = MODULE_SIZE / 2 - badgeSize + 1;
+    const by = MODULE_SIZE / 2 - badgeSize + 1;
+
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = COLORS.space;
+    traceRoundedRect(bx, by, badgeSize, badgeSize, 4);
+    ctx.fill();
+    ctx.strokeStyle = urgent ? COLORS.yellow : COLORS.white;
+    ctx.lineWidth = 1.2;
+    traceRoundedRect(bx, by, badgeSize, badgeSize, 4);
+    ctx.stroke();
+
+    ctx.fillStyle = urgent ? COLORS.yellow : COLORS.white;
+    ctx.font = 'bold ' + Math.max(10, Math.round(badgeSize * 0.72)) + 'px "Courier New", monospace';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(String(Math.max(0, entity.countdown)), bx + badgeSize / 2, by + badgeSize / 2 + 0.5);
+
+    ctx.restore();
+  }
+
+  function drawRotatorModule(entity, drawX, drawY) {
+    const k = MODULE_SIZE / 48;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+
+    ctx.shadowColor = ROTATOR_COLOR;
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.fillStyle = ROTATOR_COLOR;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.fill();
+
+    ctx.scale(k, k);
+    ctx.strokeStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.lineWidth = 2.5;
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 4;
+    ctx.beginPath();
+    ctx.arc(0, 0, 19, -0.70 * Math.PI, 0.75 * Math.PI, false);
+    ctx.stroke();
+    const tipAngle = 0.75 * Math.PI;
+    const tipX = Math.cos(tipAngle) * 19;
+    const tipY = Math.sin(tipAngle) * 19;
+    const tangentX = -Math.sin(tipAngle);
+    const tangentY = Math.cos(tipAngle);
+    ctx.beginPath();
+    ctx.moveTo(tipX + tangentX * 6, tipY + tangentY * 6);
+    ctx.lineTo(tipX + Math.cos(tipAngle) * 3.5, tipY + Math.sin(tipAngle) * 3.5);
+    ctx.lineTo(tipX - Math.cos(tipAngle) * 3.5, tipY - Math.sin(tipAngle) * 3.5);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.rotate(entity.visualAngle * Math.PI / 180);
+    ctx.fillStyle = COLORS.white;
+    traceArrowPath(0.72);
+    ctx.fill();
+
+    ctx.restore();
+  }
+
+  function drawAsteroidModule(entity, drawX, drawY) {
+    const k = MODULE_SIZE / 48;
+
+    ctx.save();
+    ctx.translate(drawX, drawY);
+
+    ctx.fillStyle = ASTEROID_FILL;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.fill();
+
+    ctx.shadowColor = ASTEROID_BORDER;
+    ctx.shadowBlur = NEON_BLUR;
+    ctx.strokeStyle = ASTEROID_BORDER;
+    ctx.lineWidth = ASTEROID_BORDER_WIDTH;
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.stroke();
+    ctx.shadowBlur = 0;
+
+    ctx.save();
+    traceRoundedRect(-MODULE_SIZE / 2, -MODULE_SIZE / 2, MODULE_SIZE, MODULE_SIZE, MODULE_RADIUS);
+    ctx.clip();
+    ctx.scale(k, k);
+    const rand = seededRandom(entity.seed);
+
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+    for (let i = 0; i < 4; i++) {
+      const cx = (rand() - 0.5) * 32;
+      const cy = (rand() - 0.5) * 32;
+      const r = 2 + rand() * 3.5;
+      ctx.beginPath();
+      ctx.arc(cx, cy, r, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    for (let i = 0; i < 3; i++) {
+      const fx = (rand() - 0.5) * 30;
+      const fy = (rand() - 0.5) * 30;
+      ctx.beginPath();
+      ctx.moveTo(fx, fy);
+      ctx.lineTo(fx + 6 + rand() * 6, fy + 2 + rand() * 4);
+      ctx.lineTo(fx + 2 + rand() * 3, fy + 7 + rand() * 5);
+      ctx.closePath();
+      ctx.fill();
+    }
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.50)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.moveTo(-20 + rand() * 8, -22);
+    ctx.lineTo(-4 + rand() * 8, -2 + rand() * 4);
+    ctx.lineTo(-14 + rand() * 10, 20);
+    ctx.stroke();
+
+    ctx.restore();
+    ctx.restore();
+  }
+
+  function drawImpactLines() {
+    if (impactLines.length === 0) return;
+    ctx.save();
+    ctx.setLineDash([4, 4]);
+    ctx.lineWidth = 2;
+    for (const line of impactLines) {
+      const alpha = 1 - (line.elapsed / IMPACT_LINE_MS);
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = BLOCK_FLASH_COLOR;
+      ctx.shadowColor = BLOCK_FLASH_COLOR;
+      ctx.shadowBlur = 6;
+      ctx.beginPath();
+      ctx.moveTo(line.x1, line.y1);
+      ctx.lineTo(line.x2, line.y2);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function drawBlockerFlashes() {
+    if (blockerFlashes.length === 0) return;
+    ctx.save();
+    for (const flash of blockerFlashes) {
+      const alpha = 1 - (flash.elapsed / BLOCK_FLASH_MS);
+      const rect = getCellRect(flash.row, flash.col);
+      ctx.globalAlpha = alpha;
+      ctx.strokeStyle = BLOCK_FLASH_COLOR;
+      ctx.shadowColor = BLOCK_FLASH_COLOR;
+      ctx.shadowBlur = NEON_BLUR;
+      ctx.lineWidth = 3;
+      traceRoundedRect(rect.x - 1, rect.y - 1, rect.width + 2, rect.height + 2, CELL_RADIUS + 1);
+      ctx.stroke();
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.16)';
+      traceRoundedRect(rect.x, rect.y, rect.width, rect.height, CELL_RADIUS);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  function drawParticles() {
+    for (const p of particles) {
+      const alpha = p.life / p.maxLife;
+      if (p.kind === 'square') {
+        ctx.globalAlpha = alpha;
+        ctx.fillStyle = p.color;
+        ctx.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size);
+      } else {
+        const t = 1 - alpha;
+        const radius = p.fromRadius + (p.toRadius - p.fromRadius) * t;
+        ctx.save();
+        ctx.globalAlpha = alpha;
+        ctx.strokeStyle = p.color;
+        ctx.shadowColor = p.color;
+        ctx.shadowBlur = NEON_BLUR;
+        ctx.lineWidth = 1 + 3 * alpha;
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, radius, 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      }
+    }
+    ctx.globalAlpha = 1;
+  }
+
+  function drawEscapeOverlay() {
+    if (gameState !== 'LEVEL_CLEAR') return;
+
+    ctx.save();
+    ctx.fillStyle = 'rgba(11, 9, 20, 0.82)';
+    traceRoundedRect(30, 248, LOGICAL_WIDTH - 60, 104, 10);
+    ctx.fill();
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+    ctx.lineWidth = 1;
+    traceRoundedRect(30, 248, LOGICAL_WIDTH - 60, 104, 10);
+    ctx.stroke();
+
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.globalAlpha = 0.8 + 0.2 * Math.sin(elapsedTime * 0.004);
+    ctx.fillStyle = COLORS.cyan;
+    ctx.shadowColor = COLORS.cyan;
+    ctx.shadowBlur = 14;
+    ctx.font = 'bold 20px "Courier New", monospace';
+    ctx.fillText('ÓRBITA ' + currentLevel + ' DESPEJADA', LOGICAL_WIDTH / 2, 276);
+    ctx.globalAlpha = 1;
+    ctx.shadowBlur = 0;
+    ctx.fillStyle = COLORS.yellow;
+    ctx.font = 'bold 13px "Courier New", monospace';
+    ctx.fillText('+' + bonusPoints + ' PTS', LOGICAL_WIDTH / 2, 302);
+    ctx.font = '9px "Courier New", monospace';
+    if (currentLevel === LEVELS_CONFIG.length) {
+      ctx.fillStyle = COLORS.yellow;
+      ctx.fillText('¡SECTORES INFINITOS DESBLOQUEADOS!', LOGICAL_WIDTH / 2, 326);
+    } else if (overloadMode) {
+      ctx.fillStyle = COLORS.candyPink;
+      ctx.globalAlpha = 0.6 + 0.4 * Math.sin(elapsedTime * 0.008);
+      ctx.fillText('¡ZONA FLOW! SOBRECARGA x1.5 EN EL PRÓXIMO NIVEL', LOGICAL_WIDTH / 2, 326);
+      ctx.globalAlpha = 1;
+    } else {
+      ctx.fillStyle = 'rgba(255, 255, 255, 0.70)';
+      ctx.fillText(currentLevel >= PROC_FIRST_LEVEL ? 'PREPARANDO SIGUIENTE SECTOR...' : 'PREPARANDO SIGUIENTE ÓRBITA...', LOGICAL_WIDTH / 2, 326);
+    }
+    ctx.restore();
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 9B · PANTALLAS DE UI
+     ------------------------------------------------------------ */
+
+  function drawUiButton(btn, opts) {
+    const pressed = inputState.pointer.pressedUiButton === btn.action;
+    const pulse = opts.pulse === true ? 1 + START_PULSE_AMPLITUDE * Math.sin(elapsedTime * START_PULSE_SPEED) : 1;
+    const scale = pulse * (pressed ? 0.93 : 1);
+    const cx = btn.x + btn.w / 2;
+    const cy = btn.y + btn.h / 2;
+
+    ctx.save();
+    ctx.translate(cx, cy);
+    ctx.scale(scale, scale);
+    ctx.translate(-cx, -cy);
+
+    ctx.fillStyle = opts.fill !== undefined ? opts.fill : 'rgba(255, 255, 255, 0.07)';
+    traceRoundedRect(btn.x, btn.y, btn.w, btn.h, opts.radius);
+    ctx.fill();
+
+    ctx.strokeStyle = opts.color;
+    ctx.shadowColor = opts.color;
+    ctx.shadowBlur = opts.glow !== undefined ? opts.glow : NEON_BLUR;
+    ctx.lineWidth = 2;
+    traceRoundedRect(btn.x, btn.y, btn.w, btn.h, opts.radius);
+    ctx.stroke();
+
+    ctx.shadowBlur = 6;
+    ctx.fillStyle = opts.textColor !== undefined ? opts.textColor : COLORS.white;
+    ctx.font = opts.font;
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(opts.label, cx, cy + 1);
+    ctx.restore();
+
+    if (opts.slash === true) {
+      ctx.save();
+      ctx.strokeStyle = RAY_BLOCKED_COLOR;
+      ctx.shadowColor = RAY_BLOCKED_COLOR;
+      ctx.shadowBlur = 6;
+      ctx.lineWidth = 2.5;
+      ctx.beginPath();
+      ctx.moveTo(btn.x + 7, btn.y + btn.h - 7);
+      ctx.lineTo(btn.x + btn.w - 7, btn.y + 7);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  function drawHeroShip(cx, cy, size, timeMs) {
+    const bob = Math.sin(timeMs * 0.0016) * 4;
+    const half = size / 2;
+    ctx.save();
+    ctx.translate(cx, cy + bob);
+    ctx.shadowColor = COLORS.cyan;
+    ctx.shadowBlur = 24;
+    ctx.fillStyle = COLORS.cyan;
+    ctx.beginPath();
+    ctx.moveTo(0, -half);
+    ctx.lineTo(half * 0.86, half * 0.59);
+    ctx.lineTo(0, half * 0.23);
+    ctx.lineTo(-half * 0.86, half * 0.59);
+    ctx.closePath();
+    ctx.fill();
+
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 16;
+    ctx.fillStyle = COLORS.white;
+    ctx.beginPath();
+    ctx.moveTo(0, -half * 0.55);
+    ctx.lineTo(half * 0.32, half * 0.30);
+    ctx.lineTo(0, half * 0.07);
+    ctx.lineTo(-half * 0.32, half * 0.30);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  function drawOrbitalArrows(cx, cy, radius, timeMs) {
+    ctx.save();
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.16)';
+    ctx.lineWidth = 1;
+    ctx.setLineDash([4, 6]);
+    ctx.beginPath();
+    ctx.arc(cx, cy, radius, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+
+    const palette = [COLORS.candyPink, COLORS.cyan, COLORS.yellow, COLORS.white];
+    for (let i = 0; i < 4; i++) {
+      const angle = timeMs * ORBIT_ARROW_SPEED + (Math.PI / 2) * i;
+      const x = cx + Math.cos(angle) * radius;
+      const y = cy + Math.sin(angle) * radius;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(angle + Math.PI);
+      ctx.scale(0.75, 0.75);
+      ctx.shadowColor = palette[i];
+      ctx.shadowBlur = 12;
+      ctx.fillStyle = palette[i];
+      traceArrowPath(1);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  function drawStartScreen() {
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = 'bold 22px "Courier New", monospace';
+    ctx.fillStyle = COLORS.white;
+    ctx.shadowColor = COLORS.cyan;
+    ctx.shadowBlur = 14;
+    ctx.fillText('ESCAPE FROM', LOGICAL_WIDTH / 2, 122);
+
+    ctx.font = 'bold 33px "Courier New", monospace';
+    ctx.fillStyle = COLORS.candyPink;
+    ctx.shadowColor = COLORS.candyPink;
+    ctx.shadowBlur = 18;
+    ctx.fillText('PLANET ARROW', LOGICAL_WIDTH / 2, 158);
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.35)';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(38, 196); ctx.lineTo(104, 196);
+    ctx.moveTo(256, 196); ctx.lineTo(322, 196);
+    ctx.stroke();
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = COLORS.cyan;
+    ctx.shadowColor = COLORS.cyan;
+    ctx.shadowBlur = 8;
+    ctx.fillText('S T A R L O C K   P R O T O C O L', LOGICAL_WIDTH / 2, 196);
+
+    drawOrbitalArrows(LOGICAL_WIDTH / 2, 300, ORBIT_ARROW_RADIUS, elapsedTime);
+    drawHeroShip(LOGICAL_WIDTH / 2, 300, 62, elapsedTime);
+
+    drawUiButton(UI_BUTTONS.start, {
+      color: COLORS.cyan,
+      font: 'bold 15px "Courier New", monospace',
+      label: 'INICIAR SECUENCIA', radius: 14, pulse: true, glow: 16
+    });
+
+    ctx.shadowBlur = 0;
+    ctx.font = '9px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.55)';
+    ctx.fillText('TOCA EL BOTÓN O PULSA ENTER / ESPACIO', LOGICAL_WIDTH / 2, 468);
+    ctx.font = '8px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.38)';
+    ctx.fillText('MÓDULOS: TOCA · ESCÁNER: MANTÉN EL FONDO · TECLADO: WASD + ENTER', LOGICAL_WIDTH / 2, 490);
+    ctx.restore();
+  }
+
+  function drawGameOverScreen() {
+    ctx.fillStyle = OVERLAY_DARK_COLOR;
+    ctx.fillRect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    ctx.font = 'bold 34px "Courier New", monospace';
+    ctx.fillStyle = RAY_BLOCKED_COLOR;
+    ctx.shadowColor = RAY_BLOCKED_COLOR;
+    ctx.shadowBlur = 20;
+    ctx.fillText('GAME OVER', LOGICAL_WIDTH / 2, 168);
+
+    ctx.shadowBlur = 0;
+    ctx.strokeStyle = 'rgba(239, 68, 68, 0.55)';
+    ctx.lineWidth = 1;
+    traceRoundedRect(60, 208, LOGICAL_WIDTH - 120, 34, 8);
+    ctx.stroke();
+    ctx.font = 'bold 14px "Courier New", monospace';
+    ctx.fillStyle = COLORS.white;
+    ctx.fillText(failReason !== null ? failReason : 'NIVEL FALLIDO', LOGICAL_WIDTH / 2, 225);
+
+    ctx.font = 'bold 14px "Courier New", monospace';
+    ctx.fillStyle = COLORS.yellow;
+    ctx.shadowColor = COLORS.yellow;
+    ctx.shadowBlur = 10;
+    ctx.fillText('PUNTUACIÓN FINAL: ' + totalScore, LOGICAL_WIDTH / 2, 284);
+    ctx.shadowBlur = 0;
+    ctx.font = '11px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.85)';
+    ctx.fillText('NIVEL ALCANZADO: ' + currentLevel, LOGICAL_WIDTH / 2, 312);
+
+    drawUiButton(UI_BUTTONS.retry, {
+      color: COLORS.cyan,
+      font: 'bold 14px "Courier New", monospace',
+      label: 'REINTENTAR NIVEL', radius: 12, glow: 14
+    });
+
+    ctx.shadowBlur = 0;
+    ctx.font = '9px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.50)';
+    ctx.fillText('ENTER · ESPACIO · R', LOGICAL_WIDTH / 2, 456);
+    ctx.restore();
+  }
+
+  function drawVictoryScreen() {
+    drawParticles();
+
+    ctx.save();
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+
+    drawOrbitalArrows(LOGICAL_WIDTH / 2, 128, 52, elapsedTime);
+    drawHeroShip(LOGICAL_WIDTH / 2, 128, 40, elapsedTime);
+
+    ctx.font = 'bold 26px "Courier New", monospace';
+    ctx.fillStyle = COLORS.yellow;
+    ctx.shadowColor = COLORS.yellow;
+    ctx.shadowBlur = 18;
+    ctx.fillText('¡PLANETA ARROW', LOGICAL_WIDTH / 2, 204);
+    ctx.fillText('CONQUISTADO!', LOGICAL_WIDTH / 2, 236);
+
+    ctx.shadowBlur = 0;
+    ctx.font = 'bold 10px "Courier New", monospace';
+    ctx.fillStyle = COLORS.cyan;
+    ctx.shadowColor = COLORS.cyan;
+    ctx.shadowBlur = 8;
+    ctx.fillText('S T A R L O C K   P R O T O C O L', LOGICAL_WIDTH / 2, 268);
+
+    ctx.shadowBlur = 0;
+    ctx.font = 'bold 15px "Courier New", monospace';
+    ctx.fillStyle = COLORS.candyPink;
+    ctx.shadowColor = COLORS.candyPink;
+    ctx.shadowBlur = 12;
+    ctx.fillText('PUNTUACIÓN FINAL: ' + totalScore, LOGICAL_WIDTH / 2, 306);
+    ctx.shadowBlur = 0;
+    ctx.font = '10px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.80)';
+    ctx.fillText('HAS DESPEJADO LAS 5 ÓRBITAS DEL SISTEMA', LOGICAL_WIDTH / 2, 332);
+
+    drawUiButton(UI_BUTTONS.playAgain, {
+      color: COLORS.yellow,
+      font: 'bold 14px "Courier New", monospace',
+      label: 'JUGAR DE NUEVO', radius: 12, glow: 14
+    });
+
+    ctx.shadowBlur = 0;
+    ctx.font = '9px "Courier New", monospace';
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.50)';
+    ctx.fillText('ENTER · ESPACIO', LOGICAL_WIDTH / 2, 456);
+    ctx.restore();
+  }
+
+  function drawCursorFrame() {
+    const cell = getCellRect(cursor.row, cursor.col);
+    ctx.save();
+    ctx.strokeStyle = COLORS.white;
+    ctx.lineWidth = 2;
+    ctx.globalAlpha = 0.70 + 0.30 * Math.sin(elapsedTime * 0.005);
+    ctx.shadowColor = COLORS.white;
+    ctx.shadowBlur = 6;
+    traceRoundedRect(cell.x - 2, cell.y - 2, cell.width + 4, cell.height + 4, CELL_RADIUS + 2);
+    ctx.stroke();
+    ctx.restore();
+
+    if (inputState.hoverCell !== null &&
+        (inputState.hoverCell.row !== cursor.row || inputState.hoverCell.col !== cursor.col)) {
+      const hover = getCellRect(inputState.hoverCell.row, inputState.hoverCell.col);
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.25)';
+      ctx.lineWidth = 1;
+      traceRoundedRect(hover.x - 1, hover.y - 1, hover.width + 2, hover.height + 2, CELL_RADIUS + 1);
+      ctx.stroke();
+      ctx.restore();
+    }
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 10 · BUCLE PRINCIPAL
+     ------------------------------------------------------------ */
+  function update(deltaTimeMs) {
+    elapsedTime += deltaTimeMs;
+
+    if (deltaTimeMs > 0) {
+      fpsEMA = fpsEMA * 0.9 + (1000 / deltaTimeMs) * 0.1;
+    }
+
+    updateStarField(deltaTimeMs);
+    updateScannerState();
+    processInputCommands();
+    updateMusicDucking(deltaTimeMs);
+
+    updateCellPulses(deltaTimeMs);
+    updateBlockerFlashes(deltaTimeMs);
+    updateImpactLines(deltaTimeMs);
+    updateParticles(deltaTimeMs);
+    updateScreenShake(deltaTimeMs);
+
+    if (grid.length > 0) {
+      for (let row = 0; row < GRID_ROWS; row++) {
+        for (let col = 0; col < GRID_COLS; col++) {
+          if (grid[row][col] !== null) updateEntityAnimations(grid[row][col], deltaTimeMs);
+        }
+      }
+    }
+    updateAnimatingEntities(deltaTimeMs);
+
+    if (gameState === 'PLAYING' && !shipEscaped) {
+      timeElapsedInLevel += deltaTimeMs;
+      levelTimer = Math.max(0, levelTimer - deltaTimeMs);
+      if (levelTimer <= 0) failLevel('TIEMPO AGOTADO');
+    } else if (gameState === 'LEVEL_CLEAR') {
+      stateTimer -= deltaTimeMs;
+      if (stateTimer <= 0) advanceToNextLevel();
+    } else if (gameState === 'VICTORY') {
+      updateVictoryConfetti(deltaTimeMs);
+    }
+  }
+
+  function render() {
+    ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+    ctx.fillStyle = COLORS.letterbox;
+    ctx.fillRect(0, 0, view.cssWidth, view.cssHeight);
+
+    ctx.save();
+    ctx.translate(view.offsetX, view.offsetY);
+    ctx.scale(view.scaleFactor, view.scaleFactor);
+
+    ctx.beginPath();
+    ctx.rect(0, 0, LOGICAL_WIDTH, LOGICAL_HEIGHT);
+    ctx.clip();
+
+    drawBackground();
+
+    if (gameState === 'START_SCREEN') {
+      drawStartScreen();
+    } else if (gameState === 'VICTORY') {
+      drawVictoryScreen();
+    } else {
+      drawHud();
+
+      ctx.save();
+      ctx.translate(currentShakeOffsetX(), 0);
+      drawGridCells();
+      drawEntities();
+      drawScannerOverlay();
+      drawImpactLines();
+      drawBlockerFlashes();
+      drawParticles();
+      drawCursorFrame();
+      ctx.restore();
+
+      if (gameState === 'LEVEL_CLEAR') drawEscapeOverlay();
+      if (gameState === 'GAME_OVER')   drawGameOverScreen();
+    }
+
+    ctx.restore();
+  }
+
+  function gameLoop(timestamp) {
+    let deltaTime = timestamp - lastFrameTime;
+    lastFrameTime = timestamp;
+
+    if (deltaTime > MAX_DELTA_TIME) deltaTime = MAX_DELTA_TIME;
+    if (deltaTime < 0) deltaTime = 0;
+
+    update(deltaTime);
+    render();
+
+    requestAnimationFrame(gameLoop);
+  }
+
+  /* ------------------------------------------------------------
+     SECCIÓN 11 · ARRANQUE Y API DE DEBUG
+     ------------------------------------------------------------ */
+  function init() {
+    resizeCanvas();
+    initStarField();
+    initInput();
+    lastFrameTime = performance.now();
+    requestAnimationFrame(gameLoop);
+  }
+
+  window.debugJumpLevel = function (n) {
+    const target = Math.floor(Number(n));
+    if (!Number.isInteger(target) || target < 1) {
+      console.warn('[SPRINT 6] debugJumpLevel: nivel inválido (se espera un entero >= 1)', n);
+      return;
+    }
+    loadLevel(target);
+  };
+
+  /* ------------------------------------------------------------
+     SECCIÓN 12 · MONETIZACIÓN A-ADS Y REFRESCO TOLERANTE A FALLOS
+     ------------------------------------------------------------ */
+
+  (function setupAdCloseButton() {
+    const closeCheck = document.getElementById('ad-close-check');
+    const container = document.getElementById('ad-container-bottom');
+    if (closeCheck === null || container === null) return;
+    closeCheck.addEventListener('change', function () {
+      container.style.display = closeCheck.checked ? 'none' : 'flex';
+    });
+  })();
+
+  window.refreshAd = function (triggerReason = 'manual') {
+    const container = document.getElementById('ad-container-bottom');
+    const iframe = container !== null ? document.getElementById('aads-frame') : null;
+    let newIframeSrc = 'none';
+
+    if (container !== null) {
+      const closeCheck = document.getElementById('ad-close-check');
+      if (closeCheck !== null && closeCheck.checked) closeCheck.checked = false;
+      if (container.style.display === 'none') container.style.display = 'flex';
+    }
+
+    if (iframe !== null) {
+      try {
+        const baseSrc = iframe.src.split('&t=')[0].split('?t=')[0];
+        iframe.src = baseSrc + '&t=' + Date.now();
+        newIframeSrc = iframe.src;
+      } catch (err) {
+        newIframeSrc = iframe.src;
+      }
+    }
+
+    console.log('[AD_REFRESH]', { triggerReason: triggerReason, newIframeSrc: iframe !== null ? newIframeSrc : 'none', timestamp: Date.now() });
+  };
+
+  window.addEventListener('resize', resizeCanvas);
+
+  init();
+  </script>
+</body>
+</html>
